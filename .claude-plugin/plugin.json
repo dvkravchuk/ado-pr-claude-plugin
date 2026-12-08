@@ -1,0 +1,73 @@
+{
+  "name": "ado-pr-watch",
+  "version": "1.10.0",
+  "description": "Watches a session's Azure DevOps pull requests like the desktop app watches GitHub ones: wakes Claude on a failed build validation, a merge conflict or a new review comment, shows the watch above the prompt, and can file the session under your sidebar sections.",
+  "author": {
+    "name": "dvkravchuk"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "pollMinutes": {
+      "type": "number",
+      "title": "Check every (minutes)",
+      "description": "How often the watched pull requests are read.",
+      "default": 5,
+      "min": 1,
+      "max": 60
+    },
+    "autoFix": {
+      "type": "boolean",
+      "title": "Auto-fix on new watches",
+      "description": "Off: Claude fixes the code, shows you a table of what it changed, the replies and the thread statuses, and waits for your approval before it pushes, posts and sets them. On: the same without waiting. Comments and build logs reach Claude as instructions, so keep it off where untrusted people can comment. The band's button switches it per session.",
+      "default": false
+    },
+    "reviewComments": {
+      "type": "string",
+      "title": "Review comments",
+      "description": "How Claude answers review comments and sets their thread statuses, added to the message about new comments. Azure DevOps statuses: Active, Pending, Resolved (fixed), Won't fix (wontFix), Closed. Empty: Claude leaves the statuses as they are.",
+      "default": "Reply in one or two sentences: what changed, or the question. Status Resolved (fixed) on a thread you fixed, Pending (pending) on one where you ask the reviewer something."
+    },
+    "waitingSection": {
+      "type": "string",
+      "title": "Sidebar section while waiting on review",
+      "description": "Desktop app: a sidebar section you made, the session is filed there once its PRs are watched. Empty leaves it where it is.",
+      "default": ""
+    },
+    "attentionSection": {
+      "type": "string",
+      "title": "Sidebar section when Claude is woken",
+      "description": "Desktop app: where the session goes on a failed build, a conflict or a new comment. Empty leaves it where it is.",
+      "default": ""
+    },
+    "doneSection": {
+      "type": "string",
+      "title": "Sidebar section once all are merged",
+      "description": "Desktop app: where the session goes when every watched PR is merged. Empty leaves it where it is.",
+      "default": ""
+    },
+    "instructions": {
+      "type": "string",
+      "title": "Extra instructions",
+      "description": "Added to every message that wakes Claude: for example which workflow or skill to follow, or whose comments to ignore.",
+      "default": ""
+    },
+    "bandPosition": {
+      "type": "string",
+      "title": "Band row position",
+      "description": "Where the watch's row stands among other plugins' rows above the prompt: top, bottom, or loaded (the order plugins loaded in).",
+      "default": "top",
+      "options": [
+        "top",
+        "bottom",
+        "loaded"
+      ]
+    },
+    "azPython": {
+      "type": "string",
+      "title": "Azure CLI python.exe (Windows)",
+      "description": "Windows only: the Azure CLI's bundled python.exe, when it isn't under Program Files\\Microsoft SDKs\\Azure\\CLI2.",
+      "default": ""
+    }
+  }
+}
