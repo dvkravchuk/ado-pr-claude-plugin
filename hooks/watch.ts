@@ -264,6 +264,10 @@ export function threadsPrompt(items: readonly { pr: Pr; thread: Thread }[], auto
   ].join('\n')
 }
 
+export function mergedPrompt(prs: readonly Pr[], filedUnder: string) {
+  return `All watched pull requests are merged: ${prs.map(name).join(', ')}. The watch has stopped${filedUnder ? ` and this session is filed under ${filedUnder}` : ''}.`
+}
+
 export function abandonedPrompt(prs: readonly Pr[]) {
   return `${prs.map(name).join(', ')} ${prs.length === 1 ? 'was' : 'were'} closed without merging. Tell the user; the watch has stopped.`
 }
@@ -319,6 +323,7 @@ export function wakeOf(events: ReturnType<typeof eventsOf>) {
     ...(events.conflicts.length > 0 ? [`merge conflict on ${ids(events.conflicts.map(one => one.pr))}`] : []),
     ...(events.threads.length > 0 ? [`new comments on ${ids(events.threads.map(one => one.pr))}`] : []),
     ...(events.abandoned.length > 0 ? [`${ids(events.abandoned)} abandoned`] : []),
+    ...(events.isMerged ? ['all merged'] : []),
   ].join('; ')
 }
 

@@ -12,6 +12,7 @@ import {
   emptyWatch,
   eventsOf,
   failurePrompt,
+  mergedPrompt,
   orderRows,
   prLineOf,
   prRefOf,
@@ -296,6 +297,7 @@ async function poll($: $) {
       ...(events.abandoned.length > 0 ? [abandonedPrompt(events.abandoned)] : []),
     ]
     const isFinished = events.isMerged || events.abandoned.length > 0
+    const isWaking = prompts.length > 0 || events.isMerged
 
     await save($, { ...watch, handled: events.handled, isFinished, lastError: null })
     await setLive($, {
@@ -304,17 +306,21 @@ async function poll($: $) {
       error: null,
       prs: prs.map(prLineOf),
       ending: events.isMerged ? 'merged' : events.abandoned.length > 0 ? 'abandoned' : null,
-      ...(prompts.length > 0 ? { lastWake: { at: checkedAt, what: wakeOf(events) } } : {}),
+      ...(isWaking ? { lastWake: { at: checkedAt, what: wakeOf(events) } } : {}),
     })
 
     if (isFinished) {
       stop(sessionId)
     }
-    if (events.isMerged) {
-      await moveTo($, settings.doneSection)
-    }
     if (prompts.length > 0) {
       await moveTo($, settings.attentionSection)
+    }
+    if (events.isMerged) {
+      const isFiled = await moveTo($, settings.doneSection)
+
+      prompts.push(mergedPrompt(prs, isFiled ? settings.doneSection : ''))
+    }
+    if (prompts.length > 0) {
       await $.prompt.submit({ text: [prompts.join('\n\n---\n\n'), settings.instructions].filter(Boolean).join('\n\n') })
     }
   } finally {

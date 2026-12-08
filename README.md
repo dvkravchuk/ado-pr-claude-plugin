@@ -30,7 +30,7 @@ or sends them itself with Auto-fix on.
   ![The PR watch row folded](assets/band-folded.png)
 
 - In the Desktop app, moves the session between sidebar sections you made: waiting on review, Claude woken, all merged.
-- Stops once every PR is merged or closed.
+- Once every PR is merged: stops, files the session under your Done section and wakes Claude to say so, with your Extra instructions (to stop a dev environment, say). A PR closed without merging stops the watch too, and Claude is told.
 
 ## Requirements
 

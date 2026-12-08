@@ -250,3 +250,60 @@ test('replies and statuses go out through az, thread by thread', async ($, on) =
   expect(JSON.parse(bodies.get('status-123-5.json') ?? '{}')).toEqual({ status: 'wontFix' })
   expect(JSON.parse(bodies.get('reply-123-6.json') ?? '{}')).toEqual({ content: 'Before or after tax?', parentCommentId: 1, commentType: 1 })
 })
+
+test(
+  'once every PR is merged, Claude is woken with the instructions and the session goes to Done',
+  { options: { waitingSection: 'Waiting', doneSection: 'Shipped', instructions: 'Stop the stack.' } },
+  async ($, on) => {
+    const clock = mock.clock(on)
+    const store = new Map<string, unknown>()
+    const moves: string[] = []
+    const prompts: string[] = []
+    const sections = [
+      { id: 'w', kind: 'manual', name: 'Waiting' },
+      { id: 'd', kind: 'manual', name: 'Shipped' },
+    ]
+
+    on('session.id', () => ({ value: 's1' }))
+    on('store.get', (_, e) => ({ value: store.get(e.key) }))
+    on('store.set', (_, e) => {
+      store.set(e.key, e.value)
+
+      return { value: undefined }
+    })
+    on('tool.register', () => ({ value: undefined }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('process.run', (_, e) => {
+      const line = e.argv.join(' ')
+      const shown = AZ.find(([pattern]) => pattern.test(line))?.[1] as Record<string, unknown> | undefined
+      const found = /repos pr show/.test(line) ? { ...shown, status: 'completed' } : shown
+
+      return { value: { exitCode: 0, stdout: JSON.stringify(found ?? null), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('tool.call', (_, e) => {
+      const call = e as unknown as { tool: string; section_id?: string }
+
+      if (call.tool === 'mcp__ccd_sidebar__move_sessions') {
+        moves.push(String(call.section_id))
+      }
+
+      const text = call.tool === 'mcp__ccd_sidebar__list_sections' ? JSON.stringify(sections) : 'ok'
+
+      return { result: text, text }
+    })
+    on('prompt.submit', (_, e) => {
+      prompts.push(e.text)
+
+      return { text: e.text }
+    })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.tool.call({ tool: 'mcp__ado-pr-watch__watch_pull_requests', urls: [URL] })
+    await clock.advance(10)
+
+    expect(moves).toEqual(['w', 'd'])
+    expect(prompts).toEqual([
+      'All watched pull requests are merged: PR !123 "Add search" (web). The watch has stopped and this session is filed under Shipped.\n\nStop the stack.',
+    ])
+  },
+)

@@ -1,6 +1,6 @@
 {
   "name": "ado-pr-watch",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Watches a session's Azure DevOps pull requests like the desktop app watches GitHub ones: wakes Claude on a failed build validation, a merge conflict or a new review comment, shows the watch above the prompt, and can file the session under your sidebar sections.",
   "author": {
     "name": "dvkravchuk"
