@@ -24,7 +24,8 @@ or sends them itself with Auto-fix on.
 - Failed build validation: sends Claude the build's error lines and asks it to fix the cause.
 - Merge conflict: asks Claude to merge the target branch and resolve it.
 - New review comments: sends one short line per PR. Claude reads the comments with the `pull_request_status` tool, so a reviewer's text reaches it as tool output, not as a message in your name.
-- Shows a row above the prompt: how many PRs, how many need attention or wait on a reviewer, last and next check, Auto-fix on or off. Unfold it to see each PR with its builds and its review threads by status (active, pending, resolved, won't fix, closed), and to switch Auto-fix. A PR's link opens it in the browser.
+- Replies and thread statuses: Claude posts them with the `reply_to_threads` tool, one call per PR, through the same Azure CLI. No Azure DevOps MCP server is needed.
+- Shows a row above the prompt: how many PRs, how many need attention or wait on a reviewer, when it last checked, Auto-fix on or off. Unfold it to see each PR with its builds and its review threads by status (active, pending, resolved, won't fix, closed), to switch Auto-fix, and to check right away with Refresh. A PR's link opens it in the browser.
 
   ![The PR watch row folded](assets/band-folded.png)
 
@@ -72,7 +73,7 @@ Ask Claude to watch the PRs and give their URLs:
 watch https://dev.azure.com/contoso/Shop/_git/web/pullrequest/123
 ```
 
-Claude calls `watch_pull_requests`. After a fix is pushed it calls it again with no URLs, so the PRs count as waiting on review again; `stop: true` ends the watch. Ask "what about the PRs?" and Claude calls `pull_request_status` instead of polling. The watch belongs to the session and survives a restart.
+Claude calls `watch_pull_requests`. After a fix is pushed it calls it again with no URLs, so the PRs count as waiting on review again; `stop: true` ends the watch. Ask "what about the PRs?" and Claude calls `pull_request_status` instead of polling. The watch belongs to the session and survives a restart. Claude Code asks before each `reply_to_threads` call, since it writes to Azure DevOps; allow the tool if you turn Auto-fix on.
 
 ## Auto-fix
 

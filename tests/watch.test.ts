@@ -21,7 +21,7 @@ const pr = (over: Partial<Pr> = {}): Pr => ({
 })
 
 test('a PR URL gives its organization and id', async () => {
-  expect(prRefOf('https://dev.azure.com/contoso/Shop/_git/web/pullrequest/6758')).toEqual({ orgUrl: 'https://dev.azure.com/contoso', id: 6758 })
+  expect(prRefOf('https://dev.azure.com/contoso/Shop/_git/web/pullrequest/456')).toEqual({ orgUrl: 'https://dev.azure.com/contoso', id: 456 })
   expect(prRefOf('https://contoso.visualstudio.com/Shop/_git/web/pullrequest/12')).toEqual({ orgUrl: 'https://contoso.visualstudio.com', id: 12 })
   expect(prRefOf('https://github.com/a/b/pull/1')).toBeNull()
 })
@@ -79,7 +79,7 @@ test('the band says what the watch is doing, and hides without one', async () =>
   expect(bandOf({ ...emptyLive(), isOn: true }, 5, clock)?.header).toBe('checking… · Auto-fix off')
   expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, prs }, 5, clock)).toMatchObject({
     tone: 'warning',
-    header: '1 PR · 1 needs attention · checked t0 · next ≈t300000 · Auto-fix off',
+    header: '1 PR · 1 needs attention · checked t0 · Auto-fix off',
     canFix: true,
     prs: [{ id: 1, tone: 'warning' }],
   })
@@ -144,6 +144,6 @@ test('the band counts review threads by status, people\'s threads only', async (
 
   expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, prs: waiting }, 5, ms => `t${ms}`)).toMatchObject({
     tone: 'suggestion',
-    header: '1 PR · 1 pending on reviewer · checked t0 · next ≈t300000 · Auto-fix off',
+    header: '1 PR · 1 pending on reviewer · checked t0 · Auto-fix off',
   })
 })

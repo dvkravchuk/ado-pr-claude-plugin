@@ -18,6 +18,7 @@ import {
   settingsOf,
   statusText,
   threadCountsOf,
+  threadStatusOf,
   threadsOf,
   threadsPrompt,
   wakeOf,
@@ -90,15 +91,71 @@ async function az($: $, args: readonly string[]): Promise<any> {
   return text ? JSON.parse(text) : null
 }
 
-const invoke = ($: $, orgUrl: string, area: string, resource: string, route: Record<string, string | number>) =>
+/** az takes a request's body only from a file: one in the session's scratchpad, else the system's temp folder. */
+async function bodyFile($: $, name: string, body: Json): Promise<string> {
+  const folder =
+    (await Promise.resolve()
+      .then(() => $.session.info())
+      .catch(() => null))?.scratchpadDir ??
+    (await $.env.get('TMPDIR').catch(() => undefined)) ??
+    (await $.env.get('TEMP').catch(() => undefined))
+
+  if (!folder) {
+    throw new Error('No scratchpad or temp folder to hand az the request body.')
+  }
+
+  const path = `${folder}/ado-pr-watch/${name}.json`
+
+  await $.fs.write(path, JSON.stringify(body))
+
+  return path
+}
+
+type Write = { method: 'POST' | 'PATCH'; name: string; body: Json }
+
+const invoke = async ($: $, orgUrl: string, area: string, resource: string, route: Record<string, string | number>, write?: Write) =>
   az($, [
     'devops', 'invoke',
     '--org', orgUrl,
     '--area', area,
     '--resource', resource,
     '--route-parameters', ...Object.entries(route).map(([key, value]) => `${key}=${value}`),
+    ...(write ? ['--http-method', write.method, '--in-file', await bodyFile($, write.name, write.body)] : []),
     '--api-version', '7.1',
   ])
+
+/** Posts each reply and sets each status, thread by thread, and says what became of each. */
+async function replyToThreads($: $, ref: PrRef, threads: readonly Json[]) {
+  const pr: Json = await az($, ['repos', 'pr', 'show', '--org', ref.orgUrl, '--id', String(ref.id)])
+  const route = { project: String(pr.repository?.project?.name ?? ''), repositoryId: String(pr.repository?.id ?? ''), pullRequestId: ref.id }
+  const lines: string[] = []
+
+  for (const thread of threads) {
+    const id = Number(thread.id)
+    const done: string[] = []
+    const reply = typeof thread.reply === 'string' ? thread.reply.trim() : ''
+    const status = thread.status === undefined ? null : threadStatusOf(String(thread.status))
+
+    try {
+      if (reply) {
+        const body = { content: reply, parentCommentId: 1, commentType: 1 }
+
+        await invoke($, ref.orgUrl, 'git', 'pullRequestThreadComments', { ...route, threadId: id }, { method: 'POST', name: `reply-${ref.id}-${id}`, body })
+        done.push('replied')
+      }
+      if (status) {
+        await invoke($, ref.orgUrl, 'git', 'pullRequestThreads', { ...route, threadId: id }, { method: 'PATCH', name: `status-${ref.id}-${id}`, body: { status } })
+        done.push(`status ${status}`)
+      }
+
+      lines.push(`thread ${id}: ${done.join(', ') || 'nothing to do'}${status ? '' : ', status left as it was'}`)
+    } catch (error) {
+      lines.push(`thread ${id}: failed after ${done.join(', ') || 'nothing'}: ${messageOf(error)}`)
+    }
+  }
+
+  return `!${ref.id}: ${lines.join('; ')}`
+}
 
 async function readPr($: $, ref: PrRef): Promise<Pr> {
   const pr: Json = await az($, ['repos', 'pr', 'show', '--org', ref.orgUrl, '--id', String(ref.id)])
@@ -291,6 +348,30 @@ export const register: Register = (on, options) => {
       inputSchema: { type: 'object', properties: { pr: { type: 'number', description: 'Only this pull request id' } } },
       isReadOnly: true,
     })
+    await $.tool.register({
+      name: 'reply_to_threads',
+      description:
+        "Posts your replies on review threads of a pull request this session watches and sets their statuses, through the Azure CLI: one call per PR. Only once the user approved the replies, or with Auto-fix on. status: Active, Pending, Resolved, Won't fix, Closed or By design (or the API's active, pending, fixed, wontFix, closed, byDesign); leave it out to keep the thread's status.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pr: { type: 'number', description: 'The pull request id' },
+          threads: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'number', description: 'The thread id' },
+                reply: { type: 'string', description: 'The reply to post; leave it out to post none' },
+                status: { type: 'string', description: 'The status to set' },
+              },
+              required: ['id'],
+            },
+          },
+        },
+        required: ['pr', 'threads'],
+      },
+    })
 
     const watch = await load($)
 
@@ -369,6 +450,35 @@ export const register: Register = (on, options) => {
     }
   }).catch(() => ({ deny: 'ado-pr-watch failed; see the debug log.' }))
 
+  on('tool.call', { tool: 'mcp__ado-pr-watch__reply_to_threads' }, async ($, e) => {
+    const input = e as unknown as { pr?: unknown; threads?: unknown }
+    const threads = Array.isArray(input.threads) ? (input.threads as Json[]) : []
+    const ref = (await load($)).prs.find(one => one.id === Number(input.pr))
+
+    if (!ref) {
+      return { deny: `PR !${String(input.pr)} is not watched in this session.` }
+    }
+    if (threads.length === 0 || threads.some(thread => !Number(thread.id))) {
+      return { deny: 'Give each thread its id.' }
+    }
+
+    const unknown = threads.filter(thread => thread.status !== undefined && !threadStatusOf(String(thread.status)))
+
+    if (unknown.length > 0) {
+      return { deny: `Unknown status ${unknown.map(thread => `"${thread.status}"`).join(', ')}: use Active, Pending, Resolved, Won't fix, Closed or By design.` }
+    }
+
+    try {
+      const result = await replyToThreads($, ref, threads)
+
+      $.clock.after(1, () => void poll($))
+
+      return { result }
+    } catch (error) {
+      return { deny: `Azure DevOps: ${messageOf(error)}` }
+    }
+  }).catch(() => ({ deny: 'ado-pr-watch failed; see the debug log.' }))
+
   on('ui.render', { component: 'AbovePromptList' }, ($, e, next) =>
     settings.bandPosition === 'loaded' ? next(e) : next({ ...e, props: { ...e.props, rows: orderRows(e.props.rows, settings.bandPosition) } }),
   )
@@ -392,6 +502,7 @@ export const register: Register = (on, options) => {
           {isOpen && band.canFix ? (
             <Button key="autofix" label={band.autoFix ? 'Turn off' : 'Turn on'} onPress={() => switchAutoFix($)} />
           ) : null}
+          {isOpen && band.canFix ? <Button key="refresh" label="Refresh" onPress={() => void poll($)} /> : null}
           <Box flexGrow={1} />
           <Button key="toggle" plain dimColor label={isOpen ? '▴' : '▾'} onPress={() => update($, isExpanded, was => !was)} />
         </Box>

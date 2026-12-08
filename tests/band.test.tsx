@@ -31,9 +31,13 @@ test('the band shows the watch, folds, and links each PR, on every surface', asy
   })
   on('tool.register', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const runs: string[] = []
+
   on('process.run', (_, e) => {
     const line = e.argv.join(' ')
     const found = AZ.find(([pattern]) => pattern.test(line))
+
+    runs.push(line)
 
     return { value: { exitCode: 0, stdout: JSON.stringify(found?.[1] ?? null), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -55,7 +59,7 @@ test('the band shows the watch, folds, and links each PR, on every surface', asy
     expect((await ui.find({ type: 'Text', text: /PR watch/ }))?.text).toBe('PR watch')
     const header = async () => (await ui.find({ type: 'Text', text: /1 PR/ }))?.text
 
-    expect(await header()).toMatch(/^1 PR · checked \d\d:\d\d · next ≈\d\d:\d\d · Auto-fix off$/)
+    expect(await header()).toMatch(/^1 PR · checked \d\d:\d\d · Auto-fix off$/)
     expect(await ui.find({ type: 'Link' })).toBeUndefined()
     expect(await ui.find({ type: 'Button', key: 'autofix' })).toBeUndefined()
 
@@ -74,6 +78,12 @@ test('the band shows the watch, folds, and links each PR, on every surface', asy
 
     await ui.press({ key: 'autofix' })
     expect(await header()).toMatch(/Auto-fix off$/)
+
+    const reads = runs.length
+
+    await ui.press({ key: 'refresh' })
+    await clock.advance(1)
+    expect(runs.length).toBeGreaterThan(reads)
 
     await ui.press({ key: 'toggle' })
     await ui.unmount()
@@ -178,4 +188,65 @@ test('on Windows the Azure CLI starts through its bundled python', async ($, on)
 
   expect(argvs[0]?.slice(0, 5)).toEqual([python, '-X', 'utf8', '-IBm', 'azure.cli'])
   expect(argvs[0]?.[5]).toBe('repos')
+})
+
+test('replies and statuses go out through az, thread by thread', async ($, on) => {
+  const clock = mock.clock(on)
+  const store = new Map<string, unknown>()
+  const writes: string[] = []
+  const bodies = new Map<string, string>()
+
+  on('session.id', () => ({ value: 's1' }))
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+
+    return { value: undefined }
+  })
+  on('tool.register', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('env.get', (_, e) => ({ value: e.name === 'TMPDIR' ? '/scratch' : undefined }))
+  on('fs.write', (_, e) => {
+    bodies.set(String(e.path).split('/').pop() ?? '', e.text)
+
+    return { value: undefined }
+  })
+  on('process.run', (_, e) => {
+    const line = e.argv.join(' ')
+    const found = AZ.find(([pattern]) => pattern.test(line))?.[1]
+
+    if (line.includes('--http-method')) {
+      writes.push(line.replace(/.*--resource (\S+).*threadId=(\d+).*--http-method (\S+) --in-file \S*\/(\S+).*/, '$3 $1 $2 $4'))
+    }
+
+    return { value: { exitCode: 0, stdout: JSON.stringify(found ?? null), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.call', () => ({ result: '[]', text: '[]' }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__ado-pr-watch__watch_pull_requests', urls: [URL] })
+  await clock.advance(10)
+
+  const unknown = await $.tool.call({ tool: 'mcp__ado-pr-watch__reply_to_threads', pr: 123, threads: [{ id: 5, status: 'Done' }] })
+
+  expect(JSON.stringify(unknown)).toContain('Unknown status')
+  expect(writes).toEqual([])
+
+  const done = (await $.tool.call({
+    tool: 'mcp__ado-pr-watch__reply_to_threads',
+    pr: 123,
+    threads: [
+      { id: 5, reply: 'Renamed it.', status: "Won't fix" },
+      { id: 6, reply: 'Before or after tax?' },
+    ],
+  })) as { result?: string }
+
+  expect(done.result).toBe('!123: thread 5: replied, status wontFix; thread 6: replied, status left as it was')
+  expect(writes).toEqual([
+    'POST pullRequestThreadComments 5 reply-123-5.json',
+    'PATCH pullRequestThreads 5 status-123-5.json',
+    'POST pullRequestThreadComments 6 reply-123-6.json',
+  ])
+  expect(JSON.parse(bodies.get('status-123-5.json') ?? '{}')).toEqual({ status: 'wontFix' })
+  expect(JSON.parse(bodies.get('reply-123-6.json') ?? '{}')).toEqual({ content: 'Before or after tax?', parentCommentId: 1, commentType: 1 })
 })
