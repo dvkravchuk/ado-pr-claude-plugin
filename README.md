@@ -29,7 +29,7 @@ or sends them itself with Auto-fix on.
 
   ![The PR watch row folded](assets/band-folded.png)
 
-- Optionally shows the PBI the PRs are for and your task under it, in one row above the PRs: the PBI's title, the task's state and hours. The folded row leads with the task's state. See [PBI and task](#pbi-and-task).
+- Optionally shows the PBI the PRs are for and your task under it, in one row above the PRs: links to both and the task's state. The folded row leads with the task's state. See [PBI and task](#pbi-and-task).
 - In the Desktop app, moves the session between sidebar sections you made: waiting on review, Claude woken, all merged.
 - Once every PR is merged: stops, files the session under your Done section and wakes Claude to say so, with your Extra instructions (to stop a dev environment, say). A PR closed without merging stops the watch too, and Claude is told.
 

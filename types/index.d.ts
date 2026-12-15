@@ -5,8 +5,8 @@ export type PrLine = { id: number; repo: string; url: string; parts: { text: str
 
 /** The watched backlog item and the person's task under it, for the band's row above the PRs; `tone`: the task's state category, else the item's. */
 export type WorkLine = {
-  pbi: { id: number; title: string; url: string; state: string }
-  task: { id: number; label: string; url: string; state: string; hours: string | null } | null
+  pbi: { id: number; url: string; state: string }
+  task: { id: number; label: string; url: string; state: string } | null
   tone: Tone
 }
 

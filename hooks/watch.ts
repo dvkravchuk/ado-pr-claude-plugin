@@ -215,19 +215,10 @@ export function stateToneOf(category: string | null): Tone {
   return category === 'Completed' || category === 'Resolved' ? 'success' : category === 'Proposed' || category === 'Removed' ? 'subtle' : 'suggestion'
 }
 
-export const hoursText = (task: WorkItem) =>
-  task.completed !== null && task.original !== null
-    ? `${task.completed}/${task.original}h`
-    : task.remaining !== null
-      ? `${task.remaining}h left`
-      : task.completed !== null
-        ? `${task.completed}h done`
-        : null
-
 export function workLineOf(pbi: WorkItem, task: WorkItem | null, category: string | null): WorkLine {
   return {
-    pbi: { id: pbi.id, title: clip(pbi.title, 70), url: pbi.url, state: pbi.state },
-    task: task ? { id: task.id, label: taskLabelOf(task), url: task.url, state: task.state, hours: hoursText(task) } : null,
+    pbi: { id: pbi.id, url: pbi.url, state: pbi.state },
+    task: task ? { id: task.id, label: taskLabelOf(task), url: task.url, state: task.state } : null,
     tone: stateToneOf(category),
   }
 }

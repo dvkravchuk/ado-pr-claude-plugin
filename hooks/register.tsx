@@ -7,7 +7,6 @@ import {
   azErrorOf,
   bandOf,
   boardMovesPrompt,
-  hoursText,
   isTask,
   ciOf,
   conflictPrompt,
@@ -283,7 +282,7 @@ async function setTaskState($: $, ref: WorkRef, state: string) {
   await update($, live, now => ({
     ...now,
     lastMove: { at, what },
-    work: now.work?.task ? { ...now.work, task: { ...now.work.task, state: task.state, hours: hoursText(task) }, tone: stateToneOf(category) } : now.work,
+    work: now.work?.task ? { ...now.work, task: { ...now.work.task, state: task.state }, tone: stateToneOf(category) } : now.work,
   }))
 
   return `${what}.`
@@ -703,12 +702,9 @@ export const register: Register = (on, options) => {
           <Box key="work" flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
             <Text color={band.work.tone}>●</Text>
             <Link href={band.work.pbi.url} label={`PBI ${band.work.pbi.id}`} />
-            <Text bold>{band.work.pbi.title}</Text>
             <Text dimColor>·</Text>
             {band.work.task ? <Link href={band.work.task.url} label={`${band.work.task.label} ${band.work.task.id}`} /> : null}
             <Text>{band.work.task ? band.work.task.state : band.work.pbi.state}</Text>
-            {band.work.task?.hours ? <Text dimColor>·</Text> : null}
-            {band.work.task?.hours ? <Text dimColor>{band.work.task.hours}</Text> : null}
           </Box>
         ) : null}
         {isOpen

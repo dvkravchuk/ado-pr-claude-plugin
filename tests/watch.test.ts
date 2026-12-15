@@ -224,7 +224,7 @@ test("the band leads with the task's state and puts the PBI and the task in one 
   const pbi = task({ id: 1, type: 'Product Backlog Item', title: 'Customer list', state: 'Committed', url: 'w1' })
   const work = workLineOf(pbi, task({ state: 'Code Review' }), 'InProgress')
 
-  expect(work).toEqual({ pbi: { id: 1, title: 'Customer list', url: 'w1', state: 'Committed' }, task: { id: 7, label: 'Dev', url: 'w7', state: 'Code Review', hours: '8/10h' }, tone: 'suggestion' })
+  expect(work).toEqual({ pbi: { id: 1, url: 'w1', state: 'Committed' }, task: { id: 7, label: 'Dev', url: 'w7', state: 'Code Review' }, tone: 'suggestion' })
   expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, work }, 5, ms => `t${ms}`)?.header).toBe('Dev Code Review · 0 PRs · checked t0 · Auto-fix off')
   expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, work, lastMove: { at: 1, what: 'Moved Dev 7 to Done' } }, 5, ms => `t${ms}`)?.move).toBe('Moved Dev 7 to Done at t1')
 })
