@@ -412,7 +412,7 @@ test(
     expect(((await ui.find({ type: 'Link' }))?.props as { href?: string } | undefined)?.href).toBe('https://dev.azure.com/contoso/Shop/_workitems/edit/1204')
     expect((await ui.find({ type: 'Text', text: /Customer list redesign/ }))?.text).toBe('Customer list redesign')
     expect((await ui.find({ type: 'Text', text: /^Code Review$/ }))?.text).toBe('Code Review')
-    expect((await ui.find({ type: 'Text', text: /h$/ }))?.text).toBe('8/10h')
+    expect((await ui.find({ type: 'Text', text: /\dh$/ }))?.text).toBe('8/10h')
     expect(await ui.find({ type: 'Text', text: /To Do/ })).toBeUndefined()
 
     devState = 'Rework Required'
