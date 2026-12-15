@@ -12,7 +12,7 @@ or sends them itself with Auto-fix on.
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](#install)
 [![Azure DevOps](https://img.shields.io/badge/Azure%20DevOps-pull%20requests-0078D4)](#requirements)
 
-[Install](#install) · [Use](#use) · [Auto-fix](#auto-fix) · [Settings](#settings)
+[Install](#install) · [Use](#use) · [PBI and task](#pbi-and-task) · [Auto-fix](#auto-fix) · [Settings](#settings)
 
 <img src="assets/band.png" alt="The PR watch row above the prompt, unfolded: each PR with its build and its review threads by status" width="820">
 
@@ -29,6 +29,7 @@ or sends them itself with Auto-fix on.
 
   ![The PR watch row folded](assets/band-folded.png)
 
+- Optionally shows the PBI the PRs are for and your task under it, in one row above the PRs: the PBI's title, the task's state and hours. The folded row leads with the task's state. See [PBI and task](#pbi-and-task).
 - In the Desktop app, moves the session between sidebar sections you made: waiting on review, Claude woken, all merged.
 - Once every PR is merged: stops, files the session under your Done section and wakes Claude to say so, with your Extra instructions (to stop a dev environment, say). A PR closed without merging stops the watch too, and Claude is told.
 
@@ -75,6 +76,24 @@ watch https://dev.azure.com/contoso/Shop/_git/web/pullrequest/123
 
 Claude calls `watch_pull_requests`. After a fix is pushed it calls it again with no URLs, so the PRs count as waiting on review again; `stop: true` ends the watch. Ask "what about the PRs?" and Claude calls `pull_request_status` instead of polling. The watch belongs to the session and survives a restart. Claude Code asks before each `reply_to_threads` call, since it writes to Azure DevOps; allow the tool if you turn Auto-fix on.
 
+## PBI and task
+
+Give Claude the PBI too, or your task under it, as a link or an id:
+
+```
+watch https://dev.azure.com/contoso/Shop/_git/web/pullrequest/123 for https://dev.azure.com/contoso/Shop/_workitems/edit/1204
+```
+
+Claude passes it to `watch_pull_requests` as `workItem`. A task leads to its parent PBI. Under a PBI, your task is the one a watched PR is linked to, else the one assigned to the PRs' author that isn't a testing task. A development task (Activity: Development) is labeled Dev. Other tasks under the PBI, the QA one too, are not shown. With **PBI from PRs** on, the work item linked to the first PR is used and you don't need to name it.
+
+**Board moves** moves your task on the board. Write the rules in your own words, for example:
+
+```
+PRs watched: In Review. Woken to fix review comments: In Progress, back to In Review once pushed. All merged: Ready For Testing.
+```
+
+Claude gets the rules with each event: the PRs are watched, Claude is woken to fix them, the fixes are pushed, all PRs are merged, or someone else moved the task (then Claude is woken for it). Claude sets the state with the `set_task_state` tool, which changes only the state, never the hours. With Auto-fix off it asks first. Name the task's states, not the board's columns; `pull_request_status` lists them. Leave Board moves empty and the task is never moved.
+
 ## Auto-fix
 
 Off by default: Claude fixes the code, then shows you a table with a row per review thread: what it changed, the reply it will post and the status it will set. It waits for your approval, then pushes, posts the replies and sets the statuses. On: the same without waiting, the table shown afterwards. Switch it per session with the button on the row above the prompt, or set the default in the settings.
@@ -95,6 +114,8 @@ Set them in the Desktop app's plugin settings, or with `claude plugin configure 
 | Sidebar section while waiting on review | empty | Desktop app: the section the session goes to once its PRs are watched. |
 | Sidebar section when Claude is woken | empty | Desktop app: where it goes on a failed build, a conflict or a new comment. |
 | Sidebar section once all are merged | empty | Desktop app: where it goes when every PR is merged. |
+| Board moves | empty | When Claude moves your task on the board, in your words. Empty: never. See [PBI and task](#pbi-and-task). |
+| PBI from PRs | off | Show the PBI and your task from the work item linked to the first PR, without naming them. |
 | Extra instructions | empty | Added to every message that wakes Claude, for example which workflow or skill to follow. |
 | Band row position | top | Where the row stands among other plugins' rows above the prompt: top, bottom, or loaded (load order). |
 | Azure CLI python.exe (Windows) | empty | See Windows below. |

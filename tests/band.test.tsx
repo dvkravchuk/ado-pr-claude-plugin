@@ -307,3 +307,128 @@ test(
     ])
   },
 )
+
+test(
+  'the PBI and the Dev task share a row, the header leads with the task, and only its state is ever set',
+  { options: { boardMoves: 'All merged: Ready For Testing.' } },
+  async ($, on) => {
+    const clock = mock.clock(on)
+    const store = new Map<string, unknown>()
+    const runs: string[] = []
+    const prompts: string[] = []
+    let devState = 'Code Review'
+    let changedBy = 'Me'
+
+    const item = (id: number, fields: Record<string, unknown>, relations: { rel: string; id: number }[] = []) => ({
+      id,
+      fields: { 'System.TeamProject': 'Shop', ...fields },
+      relations: relations.map(one => ({ rel: one.rel, url: `https://dev.azure.com/contoso/_apis/wit/workItems/${one.id}` })),
+      _links: { html: { href: `https://dev.azure.com/contoso/Shop/_workitems/edit/${id}` } },
+    })
+    const pbi = () =>
+      item(1204, { 'System.WorkItemType': 'Product Backlog Item', 'System.Title': 'Customer list redesign', 'System.State': 'In Progress' }, [
+        { rel: 'System.LinkTypes.Hierarchy-Forward', id: 1207 },
+        { rel: 'System.LinkTypes.Hierarchy-Forward', id: 1208 },
+      ])
+    const dev = () =>
+      item(
+        1207,
+        {
+          'System.WorkItemType': 'Task',
+          'System.Title': 'Customer list',
+          'System.State': devState,
+          'System.AssignedTo': { id: 'me' },
+          'System.ChangedBy': { displayName: changedBy },
+          'Microsoft.VSTS.Common.Activity': 'Development',
+          'Microsoft.VSTS.Scheduling.CompletedWork': 8,
+          'Microsoft.VSTS.Scheduling.OriginalEstimate': 10,
+        },
+        [{ rel: 'System.LinkTypes.Hierarchy-Reverse', id: 1204 }],
+      )
+    const qa = () =>
+      item(1208, { 'System.WorkItemType': 'Task', 'System.Title': 'Test it', 'System.State': 'To Do', 'System.AssignedTo': { id: 'qa' }, 'Microsoft.VSTS.Common.Activity': 'Testing' }, [
+        { rel: 'System.LinkTypes.Hierarchy-Reverse', id: 1204 },
+      ])
+    const states = { value: ['In Progress', 'Code Review', 'Rework Required', 'Ready For Testing'].map(name => ({ name, category: 'InProgress' })) }
+
+    const answer = (line: string): unknown => {
+      if (/boards work-item update/.test(line)) {
+        devState = /--state (.+?) --only-show-errors/.exec(line)?.[1] ?? devState
+
+        return dev()
+      }
+      if (/boards work-item show/.test(line)) {
+        return /--id 1204\b/.test(line) ? pbi() : /--id 1207\b/.test(line) ? dev() : qa()
+      }
+      if (/repos pr work-item list/.test(line)) {
+        return [{ id: 1207 }]
+      }
+      if (/workItemTypeStates/.test(line)) {
+        return states
+      }
+
+      return AZ.find(([pattern]) => pattern.test(line))?.[1] ?? null
+    }
+
+    on('session.id', () => ({ value: 's1' }))
+    on('store.get', (_, e) => ({ value: store.get(e.key) }))
+    on('store.set', (_, e) => {
+      store.set(e.key, e.value)
+
+      return { value: undefined }
+    })
+    on('tool.register', () => ({ value: undefined }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('process.run', (_, e) => {
+      const line = e.argv.join(' ')
+
+      runs.push(line)
+
+      return { value: { exitCode: 0, stdout: JSON.stringify(answer(line)), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('tool.call', () => ({ result: '[]', text: '[]' }))
+    on('prompt.submit', (_, e) => {
+      prompts.push(e.text)
+
+      return { text: e.text }
+    })
+    on('ui.render', ($, e) => {
+      const { Text } = $.ui.resolve(e)
+
+      return <Text>engine</Text>
+    })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const called = (await $.tool.call({ tool: 'mcp__ado-pr-watch__watch_pull_requests', urls: [URL], workItem: '1204' })) as { result?: string }
+
+    expect(called.result).toContain('Board moves, event: the PRs are opened and watched. Dev task 1207 "Customer list" is Code Review.')
+    expect(called.result).toContain("The user's rules: All merged: Ready For Testing.")
+    await clock.advance(10)
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 19 }, view: {} } })
+
+    expect((await ui.find({ type: 'Text', text: /1 PR/ }))?.text).toMatch(/^Dev Code Review · 1 PR · checked \d\d:\d\d · Auto-fix off$/)
+    await ui.press({ key: 'toggle' })
+    expect(((await ui.find({ type: 'Link' }))?.props as { href?: string } | undefined)?.href).toBe('https://dev.azure.com/contoso/Shop/_workitems/edit/1204')
+    expect((await ui.find({ type: 'Text', text: /Customer list redesign/ }))?.text).toBe('Customer list redesign')
+    expect((await ui.find({ type: 'Text', text: /^Code Review$/ }))?.text).toBe('Code Review')
+    expect((await ui.find({ type: 'Text', text: /h$/ }))?.text).toBe('8/10h')
+    expect(await ui.find({ type: 'Text', text: /To Do/ })).toBeUndefined()
+
+    devState = 'Rework Required'
+    changedBy = 'Tester'
+    await clock.advance(5 * 60_000 + 10)
+
+    expect(prompts.at(-1)).toContain('moved from Code Review to Rework Required by Tester')
+    expect(prompts.at(-1)).toContain('Board moves, event: the task was moved')
+
+    const set = (await $.tool.call({ tool: 'mcp__ado-pr-watch__set_task_state', state: 'Ready For Testing' })) as { result?: string }
+    const update = runs.find(line => /boards work-item update/.test(line)) ?? ''
+
+    expect(set.result).toBe('Moved Dev 1207 to Ready For Testing.')
+    expect(update).toContain('--id 1207 --state Ready For Testing')
+    expect(update).not.toContain('--fields')
+    expect((await ui.find({ type: 'Text', text: /^Moved Dev 1207/ }))?.text).toMatch(/^Moved Dev 1207 to Ready For Testing at \d\d:\d\d$/)
+    await ui.unmount()
+  },
+)

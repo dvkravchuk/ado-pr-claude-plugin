@@ -1,7 +1,26 @@
 import { expect, test } from 'claude-code/testing'
 
-import { azErrorOf, bandOf, ciOf, emptyLive, eventsOf, lineTone, orderRows, prLineOf, prRefOf, settingsOf, threadCountsOf, threadsPrompt, threadsOf } from '../hooks/watch'
-import type { Pr } from '../hooks/watch'
+import {
+  azErrorOf,
+  bandOf,
+  boardMovesPrompt,
+  ciOf,
+  emptyLive,
+  eventsOf,
+  lineTone,
+  orderRows,
+  pickTask,
+  prLineOf,
+  prRefOf,
+  settingsOf,
+  threadCountsOf,
+  threadsPrompt,
+  threadsOf,
+  workItemOf,
+  workLineOf,
+  workRefOf,
+} from '../hooks/watch'
+import type { Pr, WorkItem } from '../hooks/watch'
 
 const pr = (over: Partial<Pr> = {}): Pr => ({
   id: 1,
@@ -13,6 +32,7 @@ const pr = (over: Partial<Pr> = {}): Pr => ({
   status: 'active',
   target: 'development',
   sourceCommit: 'a1',
+  authorId: 'me',
   hasConflicts: false,
   ci: [],
   threads: [],
@@ -88,7 +108,7 @@ test('the band says what the watch is doing, and hides without one', async () =>
 })
 
 test('settings fall back to their defaults', async () => {
-  expect(settingsOf({})).toEqual({ pollMinutes: 5, autoFix: false, reviewComments: '', waitingSection: '', attentionSection: '', doneSection: '', instructions: '', bandPosition: 'top', azPython: '' })
+  expect(settingsOf({})).toEqual({ pollMinutes: 5, autoFix: false, reviewComments: '', waitingSection: '', attentionSection: '', doneSection: '', instructions: '', bandPosition: 'top', azPython: '', boardMoves: '', pbiFromPrs: false })
   expect(settingsOf({ bandPosition: 'sideways' }).bandPosition).toBe('top')
   expect(settingsOf({ instructions: [' a ', '', 'b'] }).instructions).toBe('a\nb')
   expect(settingsOf({ instructions: 'one' }).instructions).toBe('one')
@@ -146,4 +166,80 @@ test('the band counts review threads by status, people\'s threads only', async (
     tone: 'suggestion',
     header: '1 PR · 1 pending on reviewer · checked t0 · Auto-fix off',
   })
+})
+
+const task = (over: Partial<WorkItem> = {}): WorkItem => ({
+  id: 7,
+  type: 'Task',
+  title: 'Do it',
+  state: 'In Progress',
+  activity: 'Development',
+  assignedTo: 'me',
+  changedBy: '',
+  parentId: 1,
+  childIds: [],
+  completed: 8,
+  original: 10,
+  remaining: null,
+  project: 'Shop',
+  url: 'w7',
+  ...over,
+})
+
+test('a work item comes from its URL or, with PRs watched, its id', async () => {
+  expect(workRefOf('https://dev.azure.com/org/Shop/_workitems/edit/1204', null)).toEqual({ orgUrl: 'https://dev.azure.com/org', id: 1204, pbiId: null, taskId: null, taskState: null })
+  expect(workRefOf('#1204', 'https://dev.azure.com/org')?.id).toBe(1204)
+  expect(workRefOf('1204', null)).toBeNull()
+  expect(workRefOf('https://dev.azure.com/org/Shop/_git/web/pullrequest/1', null)).toBeNull()
+})
+
+test('a work item reads its parent, children and hours', async () => {
+  const item = workItemOf(
+    {
+      id: 7,
+      fields: { 'System.WorkItemType': 'Task', 'System.State': 'Code Review', 'System.TeamProject': 'Shop', 'System.AssignedTo': { id: 'me' }, 'Microsoft.VSTS.Scheduling.CompletedWork': 3 },
+      relations: [
+        { rel: 'System.LinkTypes.Hierarchy-Reverse', url: 'https://dev.azure.com/org/_apis/wit/workItems/1' },
+        { rel: 'ArtifactLink', url: 'vstfs:///Git/PullRequestId/x' },
+      ],
+    },
+    'https://dev.azure.com/org',
+  )
+
+  expect(item).toMatchObject({ id: 7, state: 'Code Review', assignedTo: 'me', parentId: 1, childIds: [], completed: 3, original: null, url: 'https://dev.azure.com/org/Shop/_workitems/edit/7' })
+})
+
+test("the person's task: linked to a PR first, else theirs and not a testing one", async () => {
+  const dev = task({ id: 7 })
+  const qa = task({ id: 8, activity: 'Testing' })
+  const other = task({ id: 9, assignedTo: 'someone' })
+
+  expect(pickTask([qa, other, dev], [9], ['me'])?.id).toBe(9)
+  expect(pickTask([qa, other, dev], [], ['me'])?.id).toBe(7)
+  expect(pickTask([qa, other], [], ['me'])?.id).toBe(8)
+  expect(pickTask([task({ id: 5, type: 'Bug' })], [5], ['me'])).toBeNull()
+})
+
+test("the band leads with the task's state and puts the PBI and the task in one row", async () => {
+  const pbi = task({ id: 1, type: 'Product Backlog Item', title: 'Customer list', state: 'Committed', url: 'w1' })
+  const work = workLineOf(pbi, task({ state: 'Code Review' }), 'InProgress')
+
+  expect(work).toEqual({ pbi: { id: 1, title: 'Customer list', url: 'w1', state: 'Committed' }, task: { id: 7, label: 'Dev', url: 'w7', state: 'Code Review', hours: '8/10h' }, tone: 'suggestion' })
+  expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, work }, 5, ms => `t${ms}`)?.header).toBe('Dev Code Review · 0 PRs · checked t0 · Auto-fix off')
+  expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, work, lastMove: { at: 1, what: 'Moved Dev 7 to Done' } }, 5, ms => `t${ms}`)?.move).toBe('Moved Dev 7 to Done at t1')
+})
+
+test('board moves go to Claude only with rules and a task, and change nothing but the state', async () => {
+  const work = { pbi: task({ id: 1, type: 'Product Backlog Item' }), task: task(), states: ['In Progress', 'Ready For Testing'] }
+
+  expect(boardMovesPrompt(work, 'all PRs are merged', false, '')).toBe('')
+  expect(boardMovesPrompt({ ...work, task: null }, 'all PRs are merged', false, 'Merged: Done.')).toBe('')
+
+  const prompt = boardMovesPrompt(work, 'all PRs are merged', false, 'Merged: Ready For Testing.')
+
+  expect(prompt).toContain('Its states: In Progress, Ready For Testing.')
+  expect(prompt).toContain("The user's rules: Merged: Ready For Testing.")
+  expect(prompt).toContain('set_task_state')
+  expect(prompt).toContain('ask first')
+  expect(boardMovesPrompt(work, 'x', true, 'r')).toContain('without asking')
 })
