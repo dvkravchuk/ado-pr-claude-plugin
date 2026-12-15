@@ -1,6 +1,6 @@
 {
   "name": "ado-pr-watch",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "Watches a session's Azure DevOps pull requests like the desktop app watches GitHub ones: wakes Claude on a failed build validation, a merge conflict or a new review comment, shows the watch above the prompt, and can file the session under your sidebar sections.",
   "author": {
     "name": "dvkravchuk"
@@ -27,6 +27,18 @@
       "title": "Review comments",
       "description": "How Claude answers review comments and sets their thread statuses, added to the message about new comments. Azure DevOps statuses: Active, Pending, Resolved (fixed), Won't fix (wontFix), Closed. Empty: Claude leaves the statuses as they are.",
       "default": "Reply in one or two sentences: what changed, or the question. Status Resolved (fixed) on a thread you fixed, Pending (pending) on one where you ask the reviewer something."
+    },
+    "boardMoves": {
+      "type": "string",
+      "title": "Board moves",
+      "description": "When Claude moves your task on the board, in your words, by event: the PRs are watched, Claude is woken to fix them, the fixes are pushed, all are merged, someone else moved the task. Only the task's state changes, never its hours. Auto-fix off: Claude asks first. Empty: the task is never moved.",
+      "default": ""
+    },
+    "pbiFromPrs": {
+      "type": "boolean",
+      "title": "PBI from PRs",
+      "description": "Show the PBI and your task without naming them: they are taken from the work item linked to the first watched PR. Off: only a PBI or task Claude was given is shown.",
+      "default": false
     },
     "waitingSection": {
       "type": "string",

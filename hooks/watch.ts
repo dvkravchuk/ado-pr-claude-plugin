@@ -1,4 +1,4 @@
-import type { Live, PrLine, Tone } from '../types'
+import type { Live, PrLine, Tone, WorkLine } from '../types'
 
 type Json = Record<string, any>
 
@@ -12,6 +12,8 @@ export type Settings = {
   instructions: string
   bandPosition: BandPosition
   azPython: string
+  boardMoves: string
+  pbiFromPrs: boolean
 }
 
 export type BandPosition = 'top' | 'bottom' | 'loaded'
@@ -34,6 +36,8 @@ export function settingsOf(options: Readonly<Record<string, unknown>>): Settings
       .join('\n'),
     bandPosition: (['top', 'bottom', 'loaded'] as const).find(one => one === options.bandPosition) ?? 'top',
     azPython: text('azPython'),
+    boardMoves: text('boardMoves'),
+    pbiFromPrs: options.pbiFromPrs === true,
   }
 }
 
@@ -66,7 +70,10 @@ export function orderRows<Row extends { plugin: string }>(rows: readonly Row[], 
 
 export type PrRef = { orgUrl: string; id: number }
 
-export type Watch = { prs: PrRef[]; handled: string[]; autoFix: boolean; isFinished: boolean; lastError: string | null }
+/** The work item the person named, or the one linked to a PR; `pbiId` and `taskId` once it is worked out which is which; `taskState` as last seen. */
+export type WorkRef = { orgUrl: string; id: number; pbiId: number | null; taskId: number | null; taskState: string | null }
+
+export type Watch = { prs: PrRef[]; handled: string[]; autoFix: boolean; isFinished: boolean; lastError: string | null; work: WorkRef | null }
 
 export type CheckState = 'passed' | 'failed' | 'running' | 'queued' | 'skipped'
 
@@ -94,20 +101,126 @@ export type Pr = {
   status: 'active' | 'completed' | 'abandoned'
   target: string
   sourceCommit: string
+  authorId: string
   hasConflicts: boolean
   ci: { name: string; state: CheckState; buildId: number | null }[]
   threads: Thread[]
   threadCounts: Partial<Record<ThreadState, number>>
 }
 
-export const emptyWatch = (): Watch => ({ prs: [], handled: [], autoFix: false, isFinished: false, lastError: null })
+export const emptyWatch = (): Watch => ({ prs: [], handled: [], autoFix: false, isFinished: false, lastError: null, work: null })
 
-export const emptyLive = (): Live => ({ isOn: false, isChecking: false, checkedAt: null, error: null, autoFix: false, ending: null, lastWake: null, prs: [] })
+export const emptyLive = (): Live => ({
+  isOn: false,
+  isChecking: false,
+  checkedAt: null,
+  error: null,
+  autoFix: false,
+  ending: null,
+  lastWake: null,
+  prs: [],
+  work: null,
+  lastMove: null,
+})
 
 export function prRefOf(url: string): PrRef | null {
   const found = /^(https:\/\/dev\.azure\.com\/[^/]+|https:\/\/[^/.]+\.visualstudio\.com)\/.+\/pullrequest\/(\d+)/i.exec(url.trim())
 
   return found?.[1] ? { orgUrl: found[1], id: Number(found[2]) } : null
+}
+
+/**
+ * A work item from its web URL (`…/_workitems/edit/1204`), or from its bare id in the organization of the watched PRs.
+ * The `pbiId`/`taskId` pair starts empty: the next read works it out.
+ */
+export function workRefOf(value: unknown, orgUrl: string | null): WorkRef | null {
+  const text = String(value ?? '').trim()
+  const found = /^(https:\/\/dev\.azure\.com\/[^/]+|https:\/\/[^/.]+\.visualstudio\.com)\/.+\/_workitems\/edit\/(\d+)/i.exec(text)
+  const ref = (org: string, id: number) => ({ orgUrl: org, id, pbiId: null, taskId: null, taskState: null })
+
+  if (found?.[1]) {
+    return ref(found[1], Number(found[2]))
+  }
+
+  return /^#?\d+$/.test(text) && orgUrl ? ref(orgUrl, Number(text.replace('#', ''))) : null
+}
+
+export type WorkItem = {
+  id: number
+  type: string
+  title: string
+  state: string
+  activity: string
+  assignedTo: string
+  changedBy: string
+  parentId: number | null
+  childIds: number[]
+  completed: number | null
+  original: number | null
+  remaining: number | null
+  project: string
+  url: string
+}
+
+const linkedId = (relation: Json) => Number(/\/workItems\/(\d+)$/i.exec(String(relation.url ?? ''))?.[1]) || null
+
+const hours = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+
+/** A work item as `az boards work-item show --expand all` gives it. */
+export function workItemOf(json: Json, orgUrl: string): WorkItem {
+  const fields: Json = json.fields ?? {}
+  const relations = (json.relations ?? []) as Json[]
+  const project = String(fields['System.TeamProject'] ?? '')
+  const assigned = fields['System.AssignedTo']
+
+  return {
+    id: Number(json.id),
+    type: String(fields['System.WorkItemType'] ?? ''),
+    title: String(fields['System.Title'] ?? ''),
+    state: String(fields['System.State'] ?? ''),
+    activity: String(fields['Microsoft.VSTS.Common.Activity'] ?? ''),
+    assignedTo: String((typeof assigned === 'object' ? assigned?.id ?? assigned?.uniqueName : assigned) ?? ''),
+    changedBy: String(fields['System.ChangedBy']?.displayName ?? fields['System.ChangedBy'] ?? ''),
+    parentId: relations.filter(one => one.rel === 'System.LinkTypes.Hierarchy-Reverse').map(linkedId)[0] ?? null,
+    childIds: relations.filter(one => one.rel === 'System.LinkTypes.Hierarchy-Forward').flatMap(one => linkedId(one) ?? []),
+    completed: hours(fields['Microsoft.VSTS.Scheduling.CompletedWork']),
+    original: hours(fields['Microsoft.VSTS.Scheduling.OriginalEstimate']),
+    remaining: hours(fields['Microsoft.VSTS.Scheduling.RemainingWork']),
+    project,
+    url: String(json._links?.html?.href ?? `${orgUrl}/${encodeURIComponent(project)}/_workitems/edit/${json.id}`),
+  }
+}
+
+/** A task, not the backlog item above it: every process template (Scrum, Agile, CMMI, Basic) calls it Task. */
+export const isTask = (item: WorkItem) => /^task$/i.test(item.type)
+
+const isTesting = (item: WorkItem) => /test|qa/i.test(item.activity)
+
+/**
+ * The person's own task under a backlog item: the one a watched PR is linked to,
+ * else one assigned to the PRs' author that isn't a testing task, else any assigned to them.
+ */
+export function pickTask(children: readonly WorkItem[], linkedIds: readonly number[], authorIds: readonly string[]): WorkItem | null {
+  const tasks = children.filter(isTask)
+  const mine = tasks.filter(task => authorIds.includes(task.assignedTo))
+
+  return tasks.find(task => linkedIds.includes(task.id)) ?? mine.find(task => !isTesting(task)) ?? mine[0] ?? null
+}
+
+/** How the band names a task: Dev for a development one, else Task. */
+export const taskLabelOf = (item: WorkItem) => (/^dev/i.test(item.activity) ? 'Dev' : 'Task')
+
+/** A state's color on the band, from the category Azure DevOps puts it in. */
+export function stateToneOf(category: string | null): Tone {
+  return category === 'Completed' || category === 'Resolved' ? 'success' : category === 'Proposed' || category === 'Removed' ? 'subtle' : 'suggestion'
+}
+
+export function workLineOf(pbi: WorkItem, task: WorkItem | null, category: string | null): WorkLine {
+  return {
+    pbi: { id: pbi.id, url: pbi.url, state: pbi.state },
+    task: task ? { id: task.id, label: taskLabelOf(task), url: task.url, state: task.state } : null,
+    tone: stateToneOf(category),
+  }
 }
 
 const POLICY_STATES: Record<string, CheckState> = {
@@ -264,6 +377,34 @@ export function threadsPrompt(items: readonly { pr: Pr; thread: Thread }[], auto
   ].join('\n')
 }
 
+export type Work = { pbi: WorkItem; task: WorkItem | null; states: string[] }
+
+/**
+ * The person's Board moves rules, with the event that happened, for their task.
+ * Empty when they set none or no task is watched.
+ */
+export function boardMovesPrompt(work: Work | null, event: string, autoFix: boolean, rules: string) {
+  if (!work?.task || !rules) {
+    return ''
+  }
+
+  const task = work.task
+  const states = work.states.length > 0 ? ` Its states: ${work.states.join(', ')}.` : ''
+
+  return [
+    `Board moves, event: ${event}. ${taskLabelOf(task)} task ${task.id} "${task.title}" is ${task.state}.${states}`,
+    `The user's rules: ${rules}`,
+    `If a rule matches this event, set the task's state with mcp__ado-pr-watch__set_task_state; if none does, leave it alone. Change nothing else on the task.`,
+    autoFix
+      ? `Auto-fix is on: set it without asking and tell the user in one line.`
+      : `Auto-fix is off: tell the user which state you'll set and ask first; with other changes to approve, ask once for all.`,
+  ].join('\n')
+}
+
+export function taskMovedPrompt(task: WorkItem, from: string, by: string) {
+  return `${taskLabelOf(task)} task ${task.id} "${task.title}" was moved from ${from} to ${task.state}${by ? ` by ${by}` : ''}. Read the task and its discussion if the move asks for work.`
+}
+
 export function mergedPrompt(prs: readonly Pr[], filedUnder: string) {
   return `All watched pull requests are merged: ${prs.map(name).join(', ')}. The watch has stopped${filedUnder ? ` and this session is filed under ${filedUnder}` : ''}.`
 }
@@ -272,7 +413,24 @@ export function abandonedPrompt(prs: readonly Pr[]) {
   return `${prs.map(name).join(', ')} ${prs.length === 1 ? 'was' : 'were'} closed without merging. Tell the user; the watch has stopped.`
 }
 
-export function statusText(watch: Watch, prs: readonly Pr[]) {
+const workStatus = (work: Work) => ({
+  pbi: { id: work.pbi.id, title: work.pbi.title, state: work.pbi.state, url: work.pbi.url },
+  task: work.task
+    ? {
+        id: work.task.id,
+        label: taskLabelOf(work.task),
+        title: work.task.title,
+        state: work.task.state,
+        states: work.states,
+        completedHours: work.task.completed,
+        originalHours: work.task.original,
+        remainingHours: work.task.remaining,
+        url: work.task.url,
+      }
+    : null,
+})
+
+export function statusText(watch: Watch, prs: readonly Pr[], work: Work | null = null) {
   if (watch.prs.length === 0) {
     return 'No pull request is watched in this session. Call watch_pull_requests with their URLs.'
   }
@@ -282,6 +440,7 @@ export function statusText(watch: Watch, prs: readonly Pr[]) {
       autoFix: watch.autoFix,
       isFinished: watch.isFinished,
       lastError: watch.lastError,
+      ...(work ? { workItem: workStatus(work) } : {}),
       prs: prs.map(pr => ({
         id: pr.id,
         repo: pr.repo,
@@ -347,7 +506,10 @@ export function bandOf(live: Live, pollMinutes: number, clock: (ms: number) => s
   const count = `${live.prs.length} ${live.prs.length === 1 ? 'PR' : 'PRs'}`
   const wake = live.lastWake ? `Woke Claude at ${clock(live.lastWake.at)}: ${live.lastWake.what}` : null
   const prs = live.prs.map(pr => ({ ...pr, parts: pr.parts ?? [], tone: lineTone(pr.parts ?? [], pr.isBusy ?? false) }))
-  const band = (tone: Tone, header: string, canFix = true) => ({ tone, header, canFix, autoFix: live.autoFix, prs, wake })
+  const move = live.lastMove ? `${live.lastMove.what} at ${clock(live.lastMove.at)}` : null
+  const task = live.work?.task
+  const lead = task ? `${task.label} ${task.state} · ` : ''
+  const band = (tone: Tone, header: string, canFix = true) => ({ tone, header: lead + header, canFix, autoFix: live.autoFix, prs, work: live.work, wake, move })
 
   if (live.ending === 'merged') {
     return band('merged', 'all merged · filed under Done', false)
