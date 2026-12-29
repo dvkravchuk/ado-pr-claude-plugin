@@ -1,6 +1,6 @@
 {
   "name": "ado-pr-watch",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Watches a session's Azure DevOps pull requests like the desktop app watches GitHub ones: wakes Claude on a failed build validation, a merge conflict or a new review comment, shows the watch above the prompt, and can file the session under your sidebar sections.",
   "author": {
     "name": "dvkravchuk"
@@ -11,7 +11,7 @@
     "pollMinutes": {
       "type": "number",
       "title": "Check every (minutes)",
-      "description": "How often the watched pull requests are read.",
+      "description": "How often the watched pull requests are read. One session reads them for all.",
       "default": 5,
       "min": 1,
       "max": 60
@@ -63,6 +63,16 @@
       "title": "Extra instructions",
       "description": "Added to every message that wakes Claude: for example which workflow or skill to follow, or whose comments to ignore.",
       "default": ""
+    },
+    "showRow": {
+      "type": "string",
+      "title": "Show the row",
+      "description": "When the watch's row is above the prompt. when needed: a failed build, a conflict, a comment without an answer, PRs that can't be read, or the end of the watch; /pr-watch shows it any time. always: from the first watched PR on.",
+      "default": "when needed",
+      "options": [
+        "when needed",
+        "always"
+      ]
     },
     "bandPosition": {
       "type": "string",

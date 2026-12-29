@@ -1,4 +1,15 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+/** The mocked store, with what the plugin writes to it also kept in `saved` for the test to read. */
+function keepStore(on: On, saved: Map<string, unknown>, entries: Record<string, unknown> = {}) {
+  on('store.set', (_, e, next) => {
+    saved.set(e.key, e.value)
+
+    return next(e)
+  })
+  mock.store(on, entries)
+}
 
 const URL = 'https://dev.azure.com/contoso/Shop/_git/web/pullrequest/123'
 
@@ -18,18 +29,14 @@ const AZ: [RegExp, unknown][] = [
 
 const BAND = { plugin: 'ado-pr-watch', component: 'AbovePrompt' } as const
 
-test('the band shows the watch, folds, and links each PR, on every surface', async ($, on) => {
+test('the band shows the watch, folds, and links each PR, on every surface', { options: { showRow: 'always' } }, async ($, on) => {
   const clock = mock.clock(on)
   const store = new Map<string, unknown>()
 
   on('session.id', () => ({ value: 's1' }))
-  on('store.get', (_, e) => ({ value: store.get(e.key) }))
-  on('store.set', (_, e) => {
-    store.set(e.key, e.value)
-
-    return { value: undefined }
-  })
+  keepStore(on, store)
   on('tool.register', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const runs: string[] = []
 
@@ -105,13 +112,9 @@ test(
   const comment = { id: 5, status: 'active', comments: [{ id: 1, author: { id: 'rev', displayName: 'Reviewer' }, content: 'Rename this', commentType: 'text' }] }
 
   on('session.id', () => ({ value: 's1' }))
-  on('store.get', (_, e) => ({ value: store.get(e.key) }))
-  on('store.set', (_, e) => {
-    store.set(e.key, e.value)
-
-    return { value: undefined }
-  })
+  keepStore(on, store)
   on('tool.register', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) => {
     const line = e.argv.join(' ')
@@ -162,13 +165,9 @@ test('on Windows the Azure CLI starts through its bundled python', async ($, on)
   const python = 'C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\python.exe'
 
   on('session.id', () => ({ value: 's1' }))
-  on('store.get', (_, e) => ({ value: store.get(e.key) }))
-  on('store.set', (_, e) => {
-    store.set(e.key, e.value)
-
-    return { value: undefined }
-  })
+  keepStore(on, store)
   on('tool.register', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: ({ OS: 'Windows_NT', ProgramFiles: 'C:\\Program Files' } as Record<string, string>)[e.name] }))
   // A test runs on macOS, where a Windows path is resolved against the plugin's folder.
@@ -197,13 +196,9 @@ test('replies and statuses go out through az, thread by thread', async ($, on) =
   const bodies = new Map<string, string>()
 
   on('session.id', () => ({ value: 's1' }))
-  on('store.get', (_, e) => ({ value: store.get(e.key) }))
-  on('store.set', (_, e) => {
-    store.set(e.key, e.value)
-
-    return { value: undefined }
-  })
+  keepStore(on, store)
   on('tool.register', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: e.name === 'TMPDIR' ? '/scratch' : undefined }))
   on('fs.write', (_, e) => {
@@ -265,13 +260,9 @@ test(
     ]
 
     on('session.id', () => ({ value: 's1' }))
-    on('store.get', (_, e) => ({ value: store.get(e.key) }))
-    on('store.set', (_, e) => {
-      store.set(e.key, e.value)
-
-      return { value: undefined }
-    })
+    keepStore(on, store)
     on('tool.register', () => ({ value: undefined }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('process.run', (_, e) => {
       const line = e.argv.join(' ')
@@ -310,7 +301,7 @@ test(
 
 test(
   'the PBI and the Dev task share a row without title or hours, the header leads with the task, and only its state is ever set',
-  { options: { boardMoves: 'All merged: Ready For Testing.' } },
+  { options: { boardMoves: 'All merged: Ready For Testing.', showRow: 'always' } },
   async ($, on) => {
     const clock = mock.clock(on)
     const store = new Map<string, unknown>()
@@ -371,13 +362,9 @@ test(
     }
 
     on('session.id', () => ({ value: 's1' }))
-    on('store.get', (_, e) => ({ value: store.get(e.key) }))
-    on('store.set', (_, e) => {
-      store.set(e.key, e.value)
-
-      return { value: undefined }
-    })
+    keepStore(on, store)
     on('tool.register', () => ({ value: undefined }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('process.run', (_, e) => {
       const line = e.argv.join(' ')
@@ -432,3 +419,40 @@ test(
     await ui.unmount()
   },
 )
+
+test('a quiet watch shows no row until /pr-watch asks for it', async ($, on) => {
+  const clock = mock.clock(on)
+
+  on('session.id', () => ({ value: 's1' }))
+  keepStore(on, new Map())
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.run', (_, e) => {
+    const line = e.argv.join(' ')
+
+    return { value: { exitCode: 0, stdout: JSON.stringify(AZ.find(([pattern]) => pattern.test(line))?.[1] ?? null), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.call', () => ({ result: '[]', text: '[]' }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>engine</Text>
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect((await $.command.run({ command: 'pr-watch', args: '' })).text).toBe('No pull request is watched in this session.')
+
+  await $.tool.call({ tool: 'mcp__ado-pr-watch__watch_pull_requests', urls: [URL] })
+  await clock.advance(10)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 19 }, view: {} } })
+  const row = () => ui.find({ type: 'Text', text: /PR watch/ })
+
+  expect(await row()).toBeUndefined()
+  await $.command.run({ command: 'pr-watch', args: '' })
+  expect((await row())?.text).toBe('PR watch')
+  await $.command.run({ command: 'pr-watch', args: '' })
+  expect(await row()).toBeUndefined()
+  await ui.unmount()
+})

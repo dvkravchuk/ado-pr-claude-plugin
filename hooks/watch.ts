@@ -14,7 +14,10 @@ export type Settings = {
   azPython: string
   boardMoves: string
   pbiFromPrs: boolean
+  showRow: ShowRow
 }
+
+export type ShowRow = 'when needed' | 'always'
 
 export type BandPosition = 'top' | 'bottom' | 'loaded'
 
@@ -38,6 +41,7 @@ export function settingsOf(options: Readonly<Record<string, unknown>>): Settings
     azPython: text('azPython'),
     boardMoves: text('boardMoves'),
     pbiFromPrs: options.pbiFromPrs === true,
+    showRow: options.showRow === 'always' ? 'always' : 'when needed',
   }
 }
 
@@ -73,7 +77,8 @@ export type PrRef = { orgUrl: string; id: number }
 /** The work item the person named, or the one linked to a PR; `pbiId` and `taskId` once it is worked out which is which; `taskState` as last seen. */
 export type WorkRef = { orgUrl: string; id: number; pbiId: number | null; taskId: number | null; taskState: string | null }
 
-export type Watch = { prs: PrRef[]; handled: string[]; autoFix: boolean; isFinished: boolean; lastError: string | null; work: WorkRef | null }
+/** `workAt`: when the task's state in `work` was true; an older read of the task is ignored. */
+export type Watch = { prs: PrRef[]; handled: string[]; autoFix: boolean; isFinished: boolean; lastError: string | null; work: WorkRef | null; workAt: number }
 
 export type CheckState = 'passed' | 'failed' | 'running' | 'queued' | 'skipped'
 
@@ -108,7 +113,7 @@ export type Pr = {
   threadCounts: Partial<Record<ThreadState, number>>
 }
 
-export const emptyWatch = (): Watch => ({ prs: [], handled: [], autoFix: false, isFinished: false, lastError: null, work: null })
+export const emptyWatch = (): Watch => ({ prs: [], handled: [], autoFix: false, isFinished: false, lastError: null, work: null, workAt: 0 })
 
 export const emptyLive = (): Live => ({
   isOn: false,
@@ -121,6 +126,7 @@ export const emptyLive = (): Live => ({
   prs: [],
   work: null,
   lastMove: null,
+  isPinned: false,
 })
 
 export function prRefOf(url: string): PrRef | null {
@@ -312,6 +318,23 @@ export function eventsOf(prs: readonly Pr[], handled: readonly string[]) {
   }
 }
 
+/** The state the task was in before someone else moved it, or null. */
+export function movedFrom(watch: Watch, task: WorkItem | null): string | null {
+  return task && watch.work?.taskId === task.id && watch.work.taskState && watch.work.taskState !== task.state ? watch.work.taskState : null
+}
+
+/** What a session would be woken for, as one string that changes with the news; empty when nothing is new. */
+export function newsOf(watch: Watch, prs: readonly Pr[], task: WorkItem | null) {
+  const events = eventsOf(prs, watch.handled)
+
+  return [
+    ...[...events.failures, ...events.conflicts, ...events.threads].map(item => item.key),
+    ...(events.isMerged ? ['merged'] : []),
+    ...events.abandoned.map(pr => `abandoned:${pr.id}`),
+    ...(movedFrom(watch, task) ? [`task:${task?.id}:${task?.state}`] : []),
+  ].join(' ')
+}
+
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
 
 const name = (pr: Pr) => `PR !${pr.id} "${pr.title}" (${pr.repo})`
@@ -459,12 +482,12 @@ export function statusText(watch: Watch, prs: readonly Pr[], work: Work | null =
 
 export function prLineOf(pr: Pr): PrLine {
   const isBusy = pr.status === 'active' && pr.ci.some(check => check.state === 'running' || check.state === 'queued')
-  const line = (parts: PrLine['parts']): PrLine => ({ id: pr.id, repo: pr.repo, url: pr.url, parts, pending: pr.threadCounts.pending ?? 0, isBusy })
+  const needsWork = pr.status === 'active' && (pr.hasConflicts || pr.threads.length > 0 || pr.ci.some(check => check.state === 'failed'))
+  const line = (parts: PrLine['parts']): PrLine => ({ id: pr.id, repo: pr.repo, url: pr.url, parts, pending: pr.threadCounts.pending ?? 0, isBusy, needsWork })
 
   if (pr.status !== 'active') {
     return line([pr.status === 'completed' ? { text: 'merged', tone: 'merged' } : { text: 'abandoned', tone: 'subtle' }])
   }
-
 
   return line([
     ...(pr.ci.length === 0 ? [{ text: 'no build', tone: null }] : pr.ci.map(check => ({ text: `${check.name} ${check.state}`, tone: check.state === 'failed' ? ('warning' as const) : null }))),
@@ -495,6 +518,18 @@ export function lineTone(parts: PrLine['parts'], isBusy = false): Tone {
   const tone = (['merged', 'subtle', 'warning', 'suggestion'] as const).find(one => parts.some(part => part.tone === one))
 
   return tone ?? (isBusy ? 'suggestion' : 'success')
+}
+
+/** Whether the row is drawn: always, or only while something waits on Claude or the person, the last check woke Claude, or /pr-watch asked for it. */
+export function isRowShown(live: Live, showRow: ShowRow) {
+  return (
+    showRow === 'always' ||
+    live.isPinned ||
+    live.error !== null ||
+    live.ending !== null ||
+    live.prs.some(pr => pr.needsWork) ||
+    (live.lastWake !== null && live.lastWake.at === live.checkedAt)
+  )
 }
 
 /** What the band above the prompt says; `null` hides it. `canFix`: the Auto-fix switch is offered. */
