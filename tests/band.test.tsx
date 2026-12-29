@@ -1,15 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On } from 'claude-code'
 
-/** The mocked store, with what the plugin writes to it also kept in `saved` for the test to read. */
-function keepStore(on: On, saved: Map<string, unknown>, entries: Record<string, unknown> = {}) {
-  on('store.set', (_, e, next) => {
-    saved.set(e.key, e.value)
-
-    return next(e)
-  })
-  mock.store(on, entries)
-}
+import { keepStore } from './store'
 
 const URL = 'https://dev.azure.com/contoso/Shop/_git/web/pullrequest/123'
 
@@ -35,7 +26,7 @@ test('the band shows the watch, folds, and links each PR, on every surface', { o
 
   on('session.id', () => ({ value: 's1' }))
   keepStore(on, store)
-  on('tool.register', () => ({ value: undefined }))
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const runs: string[] = []
@@ -113,7 +104,7 @@ test(
 
   on('session.id', () => ({ value: 's1' }))
   keepStore(on, store)
-  on('tool.register', () => ({ value: undefined }))
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) => {
@@ -166,7 +157,7 @@ test('on Windows the Azure CLI starts through its bundled python', async ($, on)
 
   on('session.id', () => ({ value: 's1' }))
   keepStore(on, store)
-  on('tool.register', () => ({ value: undefined }))
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: ({ OS: 'Windows_NT', ProgramFiles: 'C:\\Program Files' } as Record<string, string>)[e.name] }))
@@ -197,7 +188,7 @@ test('replies and statuses go out through az, thread by thread', async ($, on) =
 
   on('session.id', () => ({ value: 's1' }))
   keepStore(on, store)
-  on('tool.register', () => ({ value: undefined }))
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: e.name === 'TMPDIR' ? '/scratch' : undefined }))
@@ -261,7 +252,7 @@ test(
 
     on('session.id', () => ({ value: 's1' }))
     keepStore(on, store)
-    on('tool.register', () => ({ value: undefined }))
+    on('tool.register', (_, e) => ({ value: { tool: e.name } }))
     on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('process.run', (_, e) => {
@@ -363,7 +354,7 @@ test(
 
     on('session.id', () => ({ value: 's1' }))
     keepStore(on, store)
-    on('tool.register', () => ({ value: undefined }))
+    on('tool.register', (_, e) => ({ value: { tool: e.name } }))
     on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('process.run', (_, e) => {
@@ -420,6 +411,8 @@ test(
   },
 )
 
+const PR_WATCH = { command: 'pr-watch', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } } as const
+
 test('a quiet watch shows no row until /pr-watch asks for it', async ($, on) => {
   const clock = mock.clock(on)
 
@@ -441,7 +434,7 @@ test('a quiet watch shows no row until /pr-watch asks for it', async ($, on) => 
   })
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect((await $.command.run({ command: 'pr-watch', args: '' })).text).toBe('No pull request is watched in this session.')
+  expect((await $.command.run(PR_WATCH)).text).toBe('No pull request is watched in this session.')
 
   await $.tool.call({ tool: 'mcp__ado-pr-watch__watch_pull_requests', urls: [URL] })
   await clock.advance(10)
@@ -450,9 +443,9 @@ test('a quiet watch shows no row until /pr-watch asks for it', async ($, on) => 
   const row = () => ui.find({ type: 'Text', text: /PR watch/ })
 
   expect(await row()).toBeUndefined()
-  await $.command.run({ command: 'pr-watch', args: '' })
+  await $.command.run(PR_WATCH)
   expect((await row())?.text).toBe('PR watch')
-  await $.command.run({ command: 'pr-watch', args: '' })
+  await $.command.run(PR_WATCH)
   expect(await row()).toBeUndefined()
   await ui.unmount()
 })

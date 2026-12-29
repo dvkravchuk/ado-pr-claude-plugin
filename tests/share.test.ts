@@ -5,6 +5,7 @@ import { isDue, isWorthReading, leaseFor, mergeReads, nudgeFor, prKey, readsFor 
 import type { Reads } from '../hooks/share'
 import { emptyWatch } from '../hooks/watch'
 import type { Pr } from '../hooks/watch'
+import { keepStore } from './store'
 
 const MINUTE = 60_000
 const REF = { orgUrl: 'https://dev.azure.com/contoso', id: 123 }
@@ -84,12 +85,7 @@ function world(on: On, entries: Record<string, unknown>, sessions: Record<string
   const prompts: string[] = []
 
   on('session.id', () => ({ value: 's1' }))
-  on('store.set', (_, e, next) => {
-    saved.set(e.key, e.value)
-
-    return next(e)
-  })
-  mock.store(on, entries)
+  keepStore(on, saved, entries)
   on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))

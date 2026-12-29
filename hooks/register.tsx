@@ -430,7 +430,7 @@ async function workFor($: $, sessionId: string, watch: Watch): Promise<WorkRead 
 const pollMs = () => settings.pollMinutes * 60_000
 
 /** The JSON a Desktop app's session tool answers with; null outside the app. */
-async function askDesktop($: $, call: { tool: string } & Json): Promise<any> {
+async function askDesktop($: $, call: Parameters<$['tool']['call']>[0]): Promise<any> {
   try {
     const answer: any = await $.tool.call(call)
 
