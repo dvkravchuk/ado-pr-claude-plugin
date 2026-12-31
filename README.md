@@ -12,7 +12,7 @@ or sends them itself with Auto-fix on.
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](#install)
 [![Azure DevOps](https://img.shields.io/badge/Azure%20DevOps-pull%20requests-0078D4)](#requirements)
 
-[Install](#install) · [Use](#use) · [PBI and task](#pbi-and-task) · [Auto-fix](#auto-fix) · [Settings](#settings)
+[Install](#install) · [Use](#use) · [Many sessions](#many-sessions) · [PBI and task](#pbi-and-task) · [Auto-fix](#auto-fix) · [Settings](#settings)
 
 <img src="assets/band.png" alt="The PR watch row above the prompt, unfolded: each PR with its build and its review threads by status" width="820">
 
@@ -20,12 +20,12 @@ or sends them itself with Auto-fix on.
 
 ## What it does
 
-- Reads the watched PRs with the Azure CLI every 5 minutes (configurable).
+- Reads the watched PRs with the Azure CLI every 5 minutes (configurable). One session reads them for all your sessions; see [Many sessions](#many-sessions).
 - Failed build validation: sends Claude the build's error lines and asks it to fix the cause.
 - Merge conflict: asks Claude to merge the target branch and resolve it.
 - New review comments: sends one short line per PR. Claude reads the comments with the `pull_request_status` tool, so a reviewer's text reaches it as tool output, not as a message in your name.
 - Replies and thread statuses: Claude posts them with the `reply_to_threads` tool, one call per PR, through the same Azure CLI. No Azure DevOps MCP server is needed.
-- Shows a row above the prompt: how many PRs, how many need attention or wait on a reviewer, when it last checked, Auto-fix on or off. Unfold it to see each PR with its builds and its review threads by status (active, pending, resolved, won't fix, closed), to switch Auto-fix, and to check right away with Refresh. A PR's link opens it in the browser.
+- Shows a row above the prompt when something needs you: a failed build, a conflict, a comment without an answer, PRs that can't be read, or the end of the watch. `/pr-watch` shows it any other time, and hides it again. It says how many PRs, how many need attention or wait on a reviewer, when it last checked, Auto-fix on or off. Unfold it to see each PR with its builds and its review threads by status (active, pending, resolved, won't fix, closed), to switch Auto-fix, and to check right away with Refresh. A PR's link opens it in the browser.
 
   ![The PR watch row folded](assets/band-folded.png)
 
@@ -35,7 +35,7 @@ or sends them itself with Auto-fix on.
 
 ## Requirements
 
-- Claude Code (terminal or Desktop app).
+- Claude Code 2.1.333 or later (terminal or Desktop app).
 - Azure CLI with the azure-devops extension, signed in:
 
 ```bash
@@ -75,6 +75,16 @@ watch https://dev.azure.com/contoso/Shop/_git/web/pullrequest/123
 ```
 
 Claude calls `watch_pull_requests`. After a fix is pushed it calls it again with no URLs, so the PRs count as waiting on review again; `stop: true` ends the watch. Ask "what about the PRs?" and Claude calls `pull_request_status` instead of polling. The watch belongs to the session and survives a restart. Claude Code asks before each `reply_to_threads` call, since it writes to Azure DevOps; allow the tool if you turn Auto-fix on.
+
+## Many sessions
+
+Each session watches its own PRs, but only one of them runs the Azure CLI: it reads the PRs of every session and leaves the results in the plugin's store on your computer. The others look there every 20 seconds and act on their own PRs only. If the polling session closes, another open one takes over within two minutes, one without a watch too.
+
+In the Desktop app a stopped session is started again when its PRs have news: it gets a short message, then its own plugin sends the details. The message costs a short turn. If the session doesn't come back, it is tried three more times, then left until you open it. Archived sessions are not started, and neither are terminal ones: they catch up when you resume them.
+
+With no session open nobody polls. The first one you open catches up for all.
+
+Sessions left stopped since before version 1.14.0 join in once you open them.
 
 ## PBI and task
 
@@ -117,6 +127,7 @@ Set them in the Desktop app's plugin settings, or with `claude plugin configure 
 | Board moves | empty | When Claude moves your task on the board, in your words. Empty: never. See [PBI and task](#pbi-and-task). |
 | PBI from PRs | off | Show the PBI and your task from the work item linked to the first PR, without naming them. |
 | Extra instructions | empty | Added to every message that wakes Claude, for example which workflow or skill to follow. |
+| Show the row | when needed | When the row is above the prompt: when needed, or always from the first watched PR on. |
 | Band row position | top | Where the row stands among other plugins' rows above the prompt: top, bottom, or loaded (load order). |
 | Azure CLI python.exe (Windows) | empty | See Windows below. |
 

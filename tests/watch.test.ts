@@ -7,6 +7,7 @@ import {
   ciOf,
   emptyLive,
   eventsOf,
+  isRowShown,
   lineTone,
   orderRows,
   pickTask,
@@ -93,7 +94,7 @@ test('merged only when every PR is merged; an abandoned one is reported', async 
 
 test('the band says what the watch is doing, and hides without one', async () => {
   const clock = (ms: number) => `t${ms}`
-  const prs = [{ id: 1, repo: 'web', url: 'u', parts: [{ text: 'CI failed', tone: 'warning' as const }], pending: 0, isBusy: false }]
+  const prs = [{ id: 1, repo: 'web', url: 'u', parts: [{ text: 'CI failed', tone: 'warning' as const }], pending: 0, isBusy: false, needsWork: true }]
 
   expect(bandOf(emptyLive(), 5, clock)).toBeNull()
   expect(bandOf({ ...emptyLive(), isOn: true }, 5, clock)?.header).toBe('checking… · Auto-fix off')
@@ -107,8 +108,28 @@ test('the band says what the watch is doing, and hides without one', async () =>
   expect(bandOf({ ...emptyLive(), isOn: true, ending: 'merged', prs }, 5, clock)).toMatchObject({ header: 'all merged · filed under Done', canFix: false })
 })
 
+test('the row is drawn only while it is needed, unless set to always or asked for', async () => {
+  const line = { ...prLineOf(pr()), needsWork: false }
+  const quiet = { ...emptyLive(), isOn: true, checkedAt: 5, prs: [line] }
+
+  expect(isRowShown(quiet, 'when needed')).toBe(false)
+  expect(isRowShown(quiet, 'always')).toBe(true)
+  expect(isRowShown({ ...quiet, isPinned: true }, 'when needed')).toBe(true)
+  expect(isRowShown({ ...quiet, error: 'az' }, 'when needed')).toBe(true)
+  expect(isRowShown({ ...quiet, ending: 'merged' }, 'when needed')).toBe(true)
+  expect(isRowShown({ ...quiet, lastWake: { at: 5, what: 'x' } }, 'when needed')).toBe(true)
+  expect(isRowShown({ ...quiet, lastWake: { at: 4, what: 'x' } }, 'when needed')).toBe(false)
+
+  const thread = { id: 1, lastCommentId: 1, author: 'Dana', text: 'x', file: null, line: null }
+
+  expect(prLineOf(pr({ threadCounts: { active: 1 } })).needsWork).toBe(false)
+  expect(prLineOf(pr({ threads: [thread], threadCounts: { active: 1 } })).needsWork).toBe(true)
+  expect(prLineOf(pr({ hasConflicts: true })).needsWork).toBe(true)
+  expect(prLineOf(pr({ hasConflicts: true, status: 'completed' })).needsWork).toBe(false)
+})
+
 test('settings fall back to their defaults', async () => {
-  expect(settingsOf({})).toEqual({ pollMinutes: 5, autoFix: false, reviewComments: '', waitingSection: '', attentionSection: '', doneSection: '', instructions: '', bandPosition: 'top', azPython: '', boardMoves: '', pbiFromPrs: false })
+  expect(settingsOf({})).toEqual({ pollMinutes: 5, autoFix: false, reviewComments: '', waitingSection: '', attentionSection: '', doneSection: '', instructions: '', bandPosition: 'top', azPython: '', boardMoves: '', pbiFromPrs: false, showRow: 'when needed' })
   expect(settingsOf({ bandPosition: 'sideways' }).bandPosition).toBe('top')
   expect(settingsOf({ instructions: [' a ', '', 'b'] }).instructions).toBe('a\nb')
   expect(settingsOf({ instructions: 'one' }).instructions).toBe('one')
@@ -160,7 +181,7 @@ test('the band counts review threads by status, people\'s threads only', async (
     { text: "1 won't fix", tone: null },
   ])
 
-  const waiting = [{ id: 1, repo: 'web', url: 'u', parts: [{ text: '1 pending', tone: 'suggestion' as const }], pending: 1, isBusy: false }]
+  const waiting = [{ id: 1, repo: 'web', url: 'u', parts: [{ text: '1 pending', tone: 'suggestion' as const }], pending: 1, isBusy: false, needsWork: false }]
 
   expect(bandOf({ ...emptyLive(), isOn: true, checkedAt: 0, prs: waiting }, 5, ms => `t${ms}`)).toMatchObject({
     tone: 'suggestion',

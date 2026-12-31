@@ -3,6 +3,23 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Live } from '../types'
 import {
+  isActive,
+  isBeatDue,
+  isDue,
+  isHeard,
+  isLeaseFresh,
+  isStale,
+  isWorthReading,
+  leaseFor,
+  mergeReads,
+  NUDGE_TEXT,
+  nudgeFor,
+  prKey,
+  readsFor,
+  TICK_MS,
+} from './share'
+import type { Beat, Lease, Nudge, Reads, WorkRead } from './share'
+import {
   abandonedPrompt,
   azErrorOf,
   bandOf,
@@ -14,7 +31,10 @@ import {
   emptyWatch,
   eventsOf,
   failurePrompt,
+  isRowShown,
   mergedPrompt,
+  movedFrom,
+  newsOf,
   orderRows,
   pickTask,
   prLineOf,
@@ -46,19 +66,22 @@ let settings: Settings = settingsOf({})
 
 const setLive = ($: $, change: Partial<Live>) => update($, live, now => ({ ...now, ...change }))
 
-const polls = new Map<string, Timer>()
+let ticks: Timer | null = null
+
+/** Sessions being checked now, those to check again right after, and what each was last shown. */
 const busy = new Set<string>()
+const again = new Set<string>()
+const seen = new Map<string, number>()
+let isPolling = false
 
 const messageOf = (error: unknown) => String((error as Error)?.message ?? error)
 
 /** A session's watch lives in `$.store` under its id, so it outlives restarts and stays out of other sessions. */
 const keyOf = async ($: $) => `watch:${await $.session.id()}`
 
-async function load($: $): Promise<Watch> {
-  const value = (await $.store.get(await keyOf($)).catch(() => undefined)) as Partial<Watch> | undefined
+const stored = async <Value,>($: $, key: string) => ((await $.store.get(key).catch(() => undefined)) ?? null) as Value | null
 
-  return { ...emptyWatch(), ...(value ?? {}) }
-}
+const load = async ($: $): Promise<Watch> => ({ ...emptyWatch(), ...((await stored<Partial<Watch>>($, await keyOf($))) ?? {}) })
 
 const save = async ($: $, watch: Watch) => $.store.set(await keyOf($), watch)
 
@@ -278,7 +301,7 @@ async function setTaskState($: $, ref: WorkRef, state: string) {
   const what = `Moved ${taskLabelOf(task)} ${task.id} to ${task.state}`
   const at = await $.clock.now()
 
-  await save($, { ...(await load($)), work: { ...ref, taskState: task.state } })
+  await save($, { ...(await load($)), work: { ...ref, taskState: task.state }, workAt: at })
   await update($, live, now => ({
     ...now,
     lastMove: { at, what },
@@ -295,7 +318,7 @@ async function boardMovesNow($: $, ref: WorkRef | null, refs: readonly PrRef[], 
     const read = await readWork($, ref, prs)
 
     if (read.ref) {
-      await save($, { ...(await load($)), work: { ...read.ref, taskState: read.work?.task?.state ?? read.ref.taskState } })
+      await save($, { ...(await load($)), work: { ...read.ref, taskState: read.work?.task?.state ?? read.ref.taskState }, workAt: await $.clock.now() })
     }
     if (read.work) {
       await setLive($, { work: workLineOf(read.work.pbi, read.work.task, read.category) })
@@ -349,25 +372,240 @@ async function switchAutoFix($: $) {
   await setLive($, { autoFix })
 }
 
-function stop(sessionId: string) {
-  polls.get(sessionId)?.cancel()
-  polls.delete(sessionId)
-}
+/** Reads PRs two at a time: each takes three az processes. A PR that can't be read carries its error. */
+async function readAll($: $, refs: readonly PrRef[]): Promise<Reads> {
+  const reads: Reads = {}
 
-async function start($: $) {
-  const sessionId = await $.session.id()
+  for (let from = 0; from < refs.length; from += 2) {
+    await Promise.all(
+      refs.slice(from, from + 2).map(async ref => {
+        const at = await $.clock.now()
 
-  if (!polls.has(sessionId)) {
-    polls.set(sessionId, $.clock.every(settings.pollMinutes * 60_000, () => void poll($)))
+        reads[prKey(ref)] = await readPr($, ref).then(
+          pr => ({ at, pr, error: null }),
+          error => ({ at, pr: null, error: messageOf(error) }),
+        )
+      }),
+    )
   }
 
-  $.clock.after(1, () => void poll($))
+  return reads
 }
 
-async function poll($: $) {
+const readsOf = async ($: $) => (await stored<Reads>($, 'reads')) ?? {}
+
+/** Adds reads to the ones all sessions share; written anew when another session wrote in between. */
+async function publish($: $, fresh: Reads) {
+  for (let tries = 0; tries < 5; tries++) {
+    const held = await $.store.get('reads', { isVersioned: true })
+    const reads = mergeReads((held.value ?? {}) as Reads, fresh, await $.clock.now())
+
+    if ((await $.store.set('reads', reads, { ifVersion: held.version })).isSet) {
+      return
+    }
+  }
+}
+
+/** Reads a watch's work item and leaves it for that watch's session. The work item is extra: a failed read keeps the last one. */
+async function shareWork($: $, sessionId: string, watch: Watch, prs: readonly Pr[]) {
+  if (!watch.work && !settings.pbiFromPrs) {
+    return
+  }
+
+  const at = await $.clock.now()
+  const read = await readWork($, watch.work, prs).catch(() => null)
+
+  if (read) {
+    await $.store.set(`work:${sessionId}`, { at, ...read } satisfies WorkRead)
+  }
+}
+
+/** A watch's work item as last read, unless the session has itself seen or set a later state. */
+async function workFor($: $, sessionId: string, watch: Watch): Promise<WorkRead | null> {
+  const read = await stored<WorkRead>($, `work:${sessionId}`)
+
+  return read && read.at >= watch.workAt && (!watch.work || (read.ref?.id === watch.work.id && read.ref.orgUrl === watch.work.orgUrl)) ? read : null
+}
+
+const pollMs = () => settings.pollMinutes * 60_000
+
+/** The JSON a Desktop app's session tool answers with; null outside the app. */
+async function askDesktop($: $, call: Parameters<$['tool']['call']>[0]): Promise<any> {
+  try {
+    const answer: any = await $.tool.call(call)
+
+    return answer.deny || answer.isError ? null : JSON.parse(answer.text)
+  } catch {
+    return null
+  }
+}
+
+let desktopId: string | null | undefined
+
+/** The id the Desktop app knows this session by; null in a terminal. */
+async function desktopIdOf($: $): Promise<string | null> {
+  if (desktopId === undefined) {
+    const self = await askDesktop($, { tool: 'mcp__ccd_session_mgmt__get_session', session_id: 'self' })
+
+    desktopId = typeof self?.sessionId === 'string' && self.sessionId.startsWith('local_') ? (self.sessionId as string) : null
+  }
+
+  return desktopId
+}
+
+/** Says that this session is here, so nobody wakes it and its PRs are read. */
+async function beat($: $, sessionId: string) {
+  const id = await desktopIdOf($)
+  const last = await stored<Beat>($, `beat:${sessionId}`)
+  const now = await $.clock.now()
+
+  if (isBeatDue(last, id, now)) {
+    await $.store.set(`beat:${sessionId}`, { at: now, desktopId: id } satisfies Beat)
+  }
+  if (await stored<Nudge>($, `nudge:${sessionId}`)) {
+    await $.store.delete(`nudge:${sessionId}`)
+  }
+}
+
+/** Takes or keeps the right to poll for every session; one session holds it at a time. */
+async function holdsLease($: $, sessionId: string): Promise<boolean> {
+  const held = await $.store.get('poller', { isVersioned: true })
+  const lease = (held.value ?? null) as Lease | null
+  const now = await $.clock.now()
+  const next = leaseFor(lease, sessionId, (await desktopIdOf($)) !== null, now)
+
+  if (!next || isLeaseFresh(lease, next, now)) {
+    return next !== null
+  }
+
+  return (await $.store.set('poller', next, { ifVersion: held.version })).isSet
+}
+
+/** Starts the stopped sessions that have news. The Desktop app says which are stopped: a silent one may only have been asleep with the computer. */
+async function wakeStopped($: $, silent: readonly { sessionId: string; watch: Watch; beat: Beat; nudge: Nudge | null }[]) {
+  const reads = await readsOf($)
+  let listed: Json[] | null = null
+
+  for (const { sessionId, watch, beat, nudge } of silent) {
+    const read = readsFor(watch.prs, reads)
+    const task = settings.boardMoves ? ((await workFor($, sessionId, watch))?.work?.task ?? null) : null
+    const next = read && !read.error ? nudgeFor(nudge, newsOf(watch, read.prs, task), await $.clock.now()) : null
+
+    if (!next) {
+      continue
+    }
+
+    listed ??= await askDesktop($, { tool: 'mcp__ccd_session_mgmt__list_sessions', limit: 200 })
+
+    if (!Array.isArray(listed)) {
+      return
+    }
+
+    const session = listed.find(one => one.sessionId === beat.desktopId)
+
+    if (session && session.live !== false) {
+      continue
+    }
+    if (!session && (await askDesktop($, { tool: 'mcp__ccd_session_mgmt__get_session', session_id: beat.desktopId }))?.isArchived) {
+      // Archived: nobody to tell, so its PRs are left alone until the session is opened again.
+      await $.store.set(`beat:${sessionId}`, { ...beat, desktopId: null } satisfies Beat)
+
+      continue
+    }
+
+    await $.store.set(`nudge:${sessionId}`, next)
+    await $.tool.call({ tool: 'mcp__ccd_session_mgmt__send_message', session_id: beat.desktopId, message: NUDGE_TEXT }).catch(() => undefined)
+  }
+}
+
+/** Reads the due PRs of every session's watch and wakes the stopped sessions that have news. */
+async function pollForAll($: $, self: string) {
+  const keys = (await $.store.keys()).filter(key => key.startsWith('watch:'))
+  const now = await $.clock.now()
+  const watched = (
+    await Promise.all(
+      keys.map(async key => {
+        const sessionId = key.slice('watch:'.length)
+        const watch = { ...emptyWatch(), ...((await stored<Partial<Watch>>($, key)) ?? {}) }
+
+        if (!isActive(watch)) {
+          return []
+        }
+
+        const beat = await stored<Beat>($, `beat:${sessionId}`)
+        const nudge = await stored<Nudge>($, `nudge:${sessionId}`)
+
+        return isWorthReading(beat, nudge, now) ? [{ sessionId, watch, beat: beat as Beat, nudge }] : []
+      }),
+    )
+  ).flat()
+  const held = await readsOf($)
+  const refs = new Map(watched.flatMap(one => one.watch.prs).map(ref => [prKey(ref), ref]))
+  const due = [...refs.values()].filter(ref => isDue(held[prKey(ref)], pollMs(), now))
+
+  if (due.length > 0) {
+    const fresh = await readAll($, due)
+    const reads = { ...held, ...fresh }
+
+    for (const { sessionId, watch } of watched) {
+      const read = readsFor(watch.prs, reads)
+
+      if (read && !read.error && watch.prs.some(ref => fresh[prKey(ref)])) {
+        await shareWork($, sessionId, watch, read.prs)
+      }
+    }
+
+    await publish($, fresh)
+  }
+
+  if (await desktopIdOf($)) {
+    await wakeStopped($, watched.filter(one => one.sessionId !== self && !isHeard(one.beat, now)))
+  }
+}
+
+/** One look at the store: poll for everyone if that is this session's part, and act on what its own PRs show. */
+async function tick($: $) {
+  const sessionId = await $.session.id()
+
+  if (isActive(await load($))) {
+    await beat($, sessionId)
+  }
+
+  await check($)
+
+  if (!(await holdsLease($, sessionId)) || isPolling) {
+    return
+  }
+
+  isPolling = true
+
+  try {
+    await pollForAll($, sessionId)
+  } finally {
+    isPolling = false
+  }
+
+  await check($)
+}
+
+function start($: $) {
+  ticks ??= $.clock.every(TICK_MS, () => unwatched(tick($)))
+}
+
+/** For work nobody waits on: a failure (the store was busy, say) is left to the next tick. */
+const unwatched = (work: Promise<unknown>) => void work.catch(() => undefined)
+
+const checkNow = ($: $) => $.clock.after(1, () => unwatched(check($, true)))
+
+/** Acts on this session's PRs as last read for all sessions; reads them itself only when asked to. */
+async function check($: $, isAsked = false) {
   const sessionId = await $.session.id()
 
   if (busy.has(sessionId)) {
+    if (isAsked) {
+      again.add(sessionId)
+    }
+
     return
   }
 
@@ -376,85 +614,133 @@ async function poll($: $) {
   try {
     const watch = await load($)
 
-    if (watch.prs.length === 0 || watch.isFinished) {
-      stop(sessionId)
-
+    if (!isActive(watch)) {
       return
     }
 
-    const checkedAt = await $.clock.now()
-    let prs: Pr[]
+    let reads = await readsOf($)
 
-    await setLive($, { isOn: true, isChecking: true, autoFix: watch.autoFix })
+    if (isAsked) {
+      await setLive($, { isOn: true, isChecking: true, autoFix: watch.autoFix })
 
-    try {
-      prs = await Promise.all(watch.prs.map(ref => readPr($, ref)))
-    } catch (error) {
-      // Nothing is judged on a partial read: the next poll tries again.
-      await save($, { ...watch, lastError: messageOf(error) })
-      await setLive($, { isChecking: false, error: messageOf(error) })
+      const fresh = await readAll($, watch.prs)
+      const read = readsFor(watch.prs, fresh)
 
-      return
+      if (read && !read.error) {
+        await shareWork($, sessionId, watch, read.prs)
+      }
+
+      await publish($, fresh)
+      reads = { ...reads, ...fresh }
     }
 
-    // The work item is extra: a failed read keeps the band's last row and never holds up the PRs.
-    const read = await readWork($, watch.work, prs).catch(() => null)
-    const work = read?.work ?? null
-    const task = work?.task ?? null
-    const workRef = read?.ref ? { ...read.ref, taskState: task?.state ?? read.ref.taskState } : watch.work
-    const wasMoved = !!task && watch.work?.taskId === task.id && !!watch.work.taskState && watch.work.taskState !== task.state
-    const events = eventsOf(prs, watch.handled)
-    const failures = await Promise.all(
-      events.failures.map(async ({ pr, check }) => failurePrompt(pr, check, await buildErrors($, pr, check.buildId as number), watch.autoFix)),
-    )
-    const prompts = [
-      ...failures,
-      ...events.conflicts.map(({ pr }) => conflictPrompt(pr, watch.autoFix)),
-      ...(events.threads.length > 0 ? [threadsPrompt(events.threads, watch.autoFix, settings.reviewComments)] : []),
-      ...(events.abandoned.length > 0 ? [abandonedPrompt(events.abandoned)] : []),
-    ]
-    const isFinished = events.isMerged || events.abandoned.length > 0
-    const moves = [
-      ...(events.failures.length + events.conflicts.length + events.threads.length > 0 ? ['Claude is woken to fix the PRs'] : []),
-      ...(events.isMerged ? ['all PRs are merged'] : []),
-      ...(wasMoved && task ? [`the task was moved from ${watch.work?.taskState} to ${task.state}${task.changedBy ? ` by ${task.changedBy}` : ''}`] : []),
-    ]
-    const boardMoves = moves.length > 0 ? boardMovesPrompt(work, moves.join('; '), watch.autoFix, settings.boardMoves) : ''
-
-    if (wasMoved && task && settings.boardMoves) {
-      prompts.push(taskMovedPrompt(task, watch.work?.taskState ?? '', task.changedBy))
-    }
-
-    const isWaking = prompts.length > 0 || events.isMerged
-    const wake = [wakeOf(events), ...(wasMoved && task && settings.boardMoves ? [`${taskLabelOf(task)} ${task.id} moved to ${task.state}`] : [])].filter(Boolean).join('; ')
-
-    await save($, { ...watch, handled: events.handled, isFinished, lastError: null, work: workRef })
-    await setLive($, {
-      isChecking: false,
-      checkedAt,
-      error: null,
-      prs: prs.map(prLineOf),
-      ending: events.isMerged ? 'merged' : events.abandoned.length > 0 ? 'abandoned' : null,
-      ...(work ? { work: workLineOf(work.pbi, task, read?.category ?? null) } : {}),
-      ...(isWaking ? { lastWake: { at: checkedAt, what: wake } } : {}),
-    })
-
-    if (isFinished) {
-      stop(sessionId)
-    }
-    if (prompts.length > 0) {
-      await moveTo($, settings.attentionSection)
-    }
-    if (events.isMerged) {
-      const isFiled = await moveTo($, settings.doneSection)
-
-      prompts.push(mergedPrompt(prs, isFiled ? settings.doneSection : ''))
-    }
-    if (prompts.length > 0) {
-      await $.prompt.submit({ text: [prompts.join('\n\n---\n\n'), boardMoves, settings.instructions].filter(Boolean).join('\n\n') })
-    }
+    await act($, sessionId, reads, isAsked)
   } finally {
     busy.delete(sessionId)
+
+    if (again.delete(sessionId)) {
+      checkNow($)
+    }
+  }
+}
+
+/** Shows what a read says on the band and wakes Claude for what is new in it. */
+async function act($: $, sessionId: string, reads: Reads, isOwnRead: boolean) {
+  const watch = await load($)
+  const read = isActive(watch) ? readsFor(watch.prs, reads) : null
+
+  if (!read) {
+    return
+  }
+  if (!isOwnRead && (read.at <= (seen.get(sessionId) ?? -Infinity) || isStale(read.at, pollMs(), await $.clock.now()))) {
+    return
+  }
+
+  seen.set(sessionId, read.at)
+
+  if (read.error) {
+    // Nothing is judged on a partial read: the next poll tries again.
+    await save($, { ...watch, lastError: read.error })
+    await setLive($, { isOn: true, isChecking: false, error: read.error })
+
+    return
+  }
+
+  const { at: checkedAt, prs } = read
+  const workRead = await workFor($, sessionId, watch)
+  const work = workRead?.work ?? null
+  const task = work?.task ?? null
+  const workRef = workRead?.ref ? { ...workRead.ref, taskState: task?.state ?? workRead.ref.taskState } : watch.work
+  const from = movedFrom(watch, task)
+  const events = eventsOf(prs, watch.handled)
+  const failures = await Promise.all(
+    events.failures.map(async ({ pr, check }) => failurePrompt(pr, check, await buildErrors($, pr, check.buildId as number), watch.autoFix)),
+  )
+  const prompts = [
+    ...failures,
+    ...events.conflicts.map(({ pr }) => conflictPrompt(pr, watch.autoFix)),
+    ...(events.threads.length > 0 ? [threadsPrompt(events.threads, watch.autoFix, settings.reviewComments)] : []),
+    ...(events.abandoned.length > 0 ? [abandonedPrompt(events.abandoned)] : []),
+  ]
+  const isFinished = events.isMerged || events.abandoned.length > 0
+  const moves = [
+    ...(events.failures.length + events.conflicts.length + events.threads.length > 0 ? ['Claude is woken to fix the PRs'] : []),
+    ...(events.isMerged ? ['all PRs are merged'] : []),
+    ...(from && task ? [`the task was moved from ${from} to ${task.state}${task.changedBy ? ` by ${task.changedBy}` : ''}`] : []),
+  ]
+  const boardMoves = moves.length > 0 ? boardMovesPrompt(work, moves.join('; '), watch.autoFix, settings.boardMoves) : ''
+
+  if (from && task && settings.boardMoves) {
+    prompts.push(taskMovedPrompt(task, from, task.changedBy))
+  }
+
+  const isWaking = prompts.length > 0 || events.isMerged
+  const wake = [wakeOf(events), ...(from && task && settings.boardMoves ? [`${taskLabelOf(task)} ${task.id} moved to ${task.state}`] : [])].filter(Boolean).join('; ')
+
+  const latest = await load($)
+
+  if (latest.prs.length !== watch.prs.length) {
+    // PRs were added or the watch was stopped meanwhile: the check that goes with that judges anew.
+    return
+  }
+
+  await save($, { ...latest, handled: events.handled, isFinished, lastError: null, work: workRef })
+  await setLive($, {
+    isOn: true,
+    isChecking: false,
+    checkedAt,
+    error: null,
+    autoFix: latest.autoFix,
+    prs: prs.map(prLineOf),
+    ending: events.isMerged ? 'merged' : events.abandoned.length > 0 ? 'abandoned' : null,
+    ...(work ? { work: workLineOf(work.pbi, task, workRead?.category ?? null) } : {}),
+    ...(isWaking ? { lastWake: { at: checkedAt, what: wake } } : {}),
+  })
+
+  if (prompts.length > 0) {
+    await moveTo($, settings.attentionSection)
+  }
+  if (events.isMerged) {
+    const isFiled = await moveTo($, settings.doneSection)
+
+    prompts.push(mergedPrompt(prs, isFiled ? settings.doneSection : ''))
+  }
+  if (prompts.length > 0) {
+    // Not awaited: it resolves only once the session is idle, and the other sessions' PRs are read meanwhile.
+    unwatched($.prompt.submit({ text: [prompts.join('\n\n---\n\n'), boardMoves, settings.instructions].filter(Boolean).join('\n\n') }))
+  }
+}
+
+/** Lets another session take over at once. `isGone`: the process goes on with another conversation, so this one can't be woken. */
+async function leave($: $, sessionId: string, isGone: boolean) {
+  const last = await stored<Beat>($, `beat:${sessionId}`)
+  const lease = await $.store.get('poller', { isVersioned: true })
+
+  if (last) {
+    await $.store.set(`beat:${sessionId}`, { at: 0, desktopId: isGone ? null : last.desktopId } satisfies Beat)
+  }
+  if ((lease.value as Lease | null)?.sessionId === sessionId) {
+    await $.store.delete('poller', { ifVersion: lease.version })
   }
 }
 
@@ -521,18 +807,42 @@ export const register: Register = (on, options) => {
 
     const watch = await load($)
 
-    if (watch.prs.length > 0 && !watch.isFinished) {
+    if (isActive(watch)) {
       await setLive($, { isOn: true, autoFix: watch.autoFix })
-      await start($)
     }
+
+    // Every session ticks, one without a watch too: it may be the only one left to poll for the others.
+    start($)
+    $.clock.after(1, () => unwatched(tick($)))
+
+    await $.command
+      .register({ name: 'pr-watch', description: 'Show or hide the PR watch row while nothing needs you' })
+      .catch(error => $.ui.log(`/pr-watch is not available: ${messageOf(error)}`))
 
     return started
   })
 
   on('session.end', async ($, e, next) => {
-    stop(await $.session.id())
+    await leave($, e.sessionId, e.reason !== 'other' && e.reason !== 'prompt_input_exit').catch(() => undefined)
+
+    if (e.reason === 'unload') {
+      ticks?.cancel()
+      ticks = null
+    }
 
     return next(e)
+  })
+
+  on('command.run', { command: 'pr-watch' }, async $ => {
+    const now = await read($, live)
+
+    if (!now.isOn) {
+      return { text: 'No pull request is watched in this session.', isTextDisplayOnly: true }
+    }
+
+    await setLive($, { isPinned: !now.isPinned })
+
+    return {}
   })
 
   on('tool.call', { tool: 'mcp__ado-pr-watch__watch_pull_requests' }, async ($, e) => {
@@ -541,7 +851,6 @@ export const register: Register = (on, options) => {
     if (input.stop === true) {
       await save($, emptyWatch())
       await update($, live, () => emptyLive())
-      stop(await $.session.id())
 
       return { result: 'Stopped watching; no pull request is watched in this session.' }
     }
@@ -588,7 +897,9 @@ export const register: Register = (on, options) => {
     const event = urls.length > 0 ? 'the PRs are opened and watched' : 'the fixes are pushed, the PRs wait on review again'
     const moves = settings.boardMoves && (work || settings.pbiFromPrs) ? await boardMovesNow($, work, prs, event, autoFix) : ''
 
-    await start($)
+    start($)
+    await beat($, await $.session.id())
+    checkNow($)
 
     return {
       result: [`Watching ${prs.map(one => `!${one.id}`).join(', ')} every ${settings.pollMinutes} min, Auto-fix ${autoFix ? 'on' : 'off'}.${filed}`, moves]
@@ -607,7 +918,7 @@ export const register: Register = (on, options) => {
       const read = only ? null : await readWork($, watch.work, prs).catch(() => null)
 
       if (read?.ref) {
-        await save($, { ...watch, work: { ...read.ref, taskState: read.work?.task?.state ?? read.ref.taskState } })
+        await save($, { ...(await load($)), work: { ...read.ref, taskState: read.work?.task?.state ?? read.ref.taskState }, workAt: await $.clock.now() })
       }
       if (!only && prs.length > 0 && !watch.isFinished) {
         await setLive($, {
@@ -645,7 +956,7 @@ export const register: Register = (on, options) => {
     try {
       const result = await replyToThreads($, ref, threads)
 
-      $.clock.after(1, () => void poll($))
+      checkNow($)
 
       return { result }
     } catch (error) {
@@ -676,7 +987,8 @@ export const register: Register = (on, options) => {
   )
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const band = e.props.hasSurvey ? null : bandOf(await read($, live), settings.pollMinutes)
+    const now = await read($, live)
+    const band = e.props.hasSurvey || !isRowShown(now, settings.showRow) ? null : bandOf(now, settings.pollMinutes)
 
     if (!band) {
       return next(e)
@@ -694,7 +1006,7 @@ export const register: Register = (on, options) => {
           {isOpen && band.canFix ? (
             <Button key="autofix" label={band.autoFix ? 'Turn off' : 'Turn on'} onPress={() => switchAutoFix($)} />
           ) : null}
-          {isOpen && band.canFix ? <Button key="refresh" label="Refresh" onPress={() => void poll($)} /> : null}
+          {isOpen && band.canFix ? <Button key="refresh" label="Refresh" onPress={() => unwatched(check($, true))} /> : null}
           <Box flexGrow={1} />
           <Button key="toggle" plain dimColor label={isOpen ? '▴' : '▾'} onPress={() => update($, isExpanded, was => !was)} />
         </Box>
